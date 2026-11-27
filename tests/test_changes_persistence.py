@@ -92,3 +92,14 @@ def test_load_rejects_non_list_root(tmp_path):
 
     with pytest.raises(ValueError):
         Changes(path)
+
+
+def test_at_returns_none_for_row_outside_visible_map(tmp_path):
+    # Rows hidden by the layout (e.g. hide_tags) are not in the index map.
+    changes = Changes(tmp_path / "changes.json")
+    for number in (1, 2, 3):
+        changes.append(TrackedChange(number, "prod"))
+    changes.set_map([ch.id for ch in changes.get_all()][:2])
+
+    assert changes.at(1).number == 2
+    assert changes.at(2) is None

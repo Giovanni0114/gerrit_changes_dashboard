@@ -52,7 +52,7 @@ class Changes:
         self._list_dirty = True
 
     def at(self, idx: int) -> TrackedChange | None:
-        if idx < 0 or idx >= len(self._changes):
+        if idx < 0 or idx >= len(self._index_map):
             return None
 
         ch_id = self._index_map[idx]
