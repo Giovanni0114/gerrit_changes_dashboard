@@ -499,7 +499,9 @@ class App:
 
         match self.config.layout:
             case Layout.DEFAULT:
-                tables.append(build_table(self.changes.get_all(), self.input.selected_rows()))
+                tables.append(
+                    build_table(self.changes.get_all(), self.input.selected_rows(), cursor_row=self.input.cursor)
+                )
                 map.extend([ch.id for ch in self.changes.get_all()])
 
             case Layout.INSTANCES:
@@ -514,6 +516,7 @@ class App:
                                 self.input.selected_rows(),
                                 header_text=instance.name,
                                 index_start_at=index_global,
+                                cursor_row=self.input.cursor,
                             )
                         )
 
@@ -530,7 +533,13 @@ class App:
                         continue
 
                     tables.append(
-                        build_table(changes, self.input.selected_rows(), header_text=tag, index_start_at=index_global)
+                        build_table(
+                            changes,
+                            self.input.selected_rows(),
+                            header_text=tag,
+                            index_start_at=index_global,
+                            cursor_row=self.input.cursor,
+                        )
                     )
                     index_global += len(changes)
                     map.extend([ch.id for ch in changes])
@@ -546,7 +555,11 @@ class App:
 
                     tables.append(
                         build_table(
-                            changes, self.input.selected_rows(), header_text=project, index_start_at=index_global
+                            changes,
+                            self.input.selected_rows(),
+                            header_text=project,
+                            index_start_at=index_global,
+                            cursor_row=self.input.cursor,
                         )
                     )
 

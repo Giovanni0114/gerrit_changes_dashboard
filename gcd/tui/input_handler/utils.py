@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Callable, Iterable
 
 from gcd.core.models import AppContext, Index
 
@@ -57,6 +57,20 @@ def parse_idx_notation(raw: str) -> Index | None:
             return None
 
     return Index(frozenset(result)) if result else None
+
+
+def format_idx_notation(values: Iterable[int]) -> str:
+    """Inverse of ``parse_idx_notation``: ``{1, 2, 3, 5}`` -> ``"1-3,5"``."""
+    parts: list[str] = []
+    ordered = sorted(set(values))
+    start = 0
+    for i, value in enumerate(ordered):
+        if i + 1 < len(ordered) and ordered[i + 1] == value + 1:
+            continue
+        lo = ordered[start]
+        parts.append(str(lo) if lo == value else f"{lo}-{value}")
+        start = i + 1
+    return ",".join(parts)
 
 
 def instances_hint(app_ctx: AppContext) -> str:

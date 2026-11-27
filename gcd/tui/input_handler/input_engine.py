@@ -32,7 +32,14 @@ from .context_actions import (
     toggle_layout,
     toggle_waiting,
 )
-from .utils import InputField, code_review_hint, generate_hints, instances_hint, parse_idx_notation
+from .utils import (
+    InputField,
+    code_review_hint,
+    format_idx_notation,
+    generate_hints,
+    instances_hint,
+    parse_idx_notation,
+)
 
 PROMPT_PER_LAST_KEY = {
     "a": "Add change",
@@ -176,6 +183,7 @@ class InputHandler:
         self.context: dict[str, str] = {}
         self.current_action: LeafAction | None = None
         self.current_index: Index | None = None
+        self.cursor: int | None = None
         self.tags_rotation: list[str] = []
 
     def hints(self) -> str:
@@ -211,13 +219,15 @@ class InputHandler:
                 special_hint += f"({func_hint})"
 
             hint += f": {self.current_field.name}: {self.input}_{special_hint} [ESC=cancel]"
+            if self.cursor is not None:
+                hint += " [↑↓ move, space select]"
             return hint
 
         return PROMPT_PER_LAST_KEY.get(self.sequence[-1], "")
 
     def handle_key(self, key: str | Arrow) -> None:
         if isinstance(key, Arrow):
-            # TODO: arrow navigation
+            self._move_cursor(key)
             return
 
         if key == "<esc>":
@@ -225,8 +235,11 @@ class InputHandler:
             return
 
         if self.input is not None:
+            if self._handle_cursor_key(key):
+                return
             completed = self._handle_input(key)
             if completed:
+                self.cursor = None
                 self._try_execute()
             elif self.current_field and self.current_field.name == "idx":
                 self.current_index = parse_idx_notation(self.input or "")
@@ -243,6 +256,51 @@ class InputHandler:
             self.sequence.append(key)
 
         self._try_execute()
+
+    def _is_idx_input(self) -> bool:
+        return self.input is not None and self.current_field is not None and self.current_field.name == "idx"
+
+    def _move_cursor(self, key: Arrow) -> None:
+        if key not in (Arrow.UP, Arrow.DOWN) or not self._is_idx_input():
+            return
+
+        rows = self.app_context.changes.visible_count()
+        if rows == 0:
+            return
+
+        if self.cursor is None:
+            self.cursor = 1
+            return
+
+        step = 1 if key is Arrow.DOWN else -1
+        self.cursor = (min(self.cursor, rows) - 1 + step) % rows + 1
+
+    def _handle_cursor_key(self, key: str) -> bool:
+        """Handle keys with cursor-specific meaning. Returns True if the key was consumed."""
+        if self.cursor is None or not self._is_idx_input():
+            return False
+
+        raw = self.input or ""
+
+        if key == "<enter>" and not raw.strip():
+            self.input = str(self.cursor)
+            self.current_index = parse_idx_notation(self.input)
+            return False
+
+        if key != " ":
+            return False
+
+        selected: set[int] = set()
+        if raw.strip():
+            parsed = parse_idx_notation(raw)
+            if parsed is None:
+                self.app_context.status_msg = f"[red]Invalid idx: {raw}[/red]"
+                return True
+            selected = set(parsed.values)
+
+        self.input = format_idx_notation(selected ^ {self.cursor})
+        self.current_index = parse_idx_notation(self.input)
+        return True
 
     def _try_execute(self) -> None:
         """Execute action if all fields collected, otherwise prompt for the next field."""
@@ -298,6 +356,7 @@ class InputHandler:
         self.context = {}
         self.current_action = None
         self.current_index = None
+        self.cursor = None
 
     def _handle_input(self, key: str) -> bool:
         """Process a key while in input mode. Returns True if the field is now complete."""

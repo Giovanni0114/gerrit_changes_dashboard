@@ -132,6 +132,7 @@ def build_table(
     selected_rows: frozenset[int] | None = None,
     header_text: str | None = None,
     index_start_at: int = 1,
+    cursor_row: int | None = None,
 ) -> Table:
     table = Table(
         expand=True,
@@ -143,7 +144,7 @@ def build_table(
         title_style="bold white reverse",
     )
 
-    table.add_column("idx", style="dim", no_wrap=True, width=2)
+    table.add_column("idx", style="dim", no_wrap=True, width=3)
 
     table.add_column("Number", style="magenta", no_wrap=True, width=6)
     table.add_column("Project", no_wrap=True, width=20)
@@ -221,13 +222,15 @@ def build_table(
             styles["row"] = "on #2a2a2a"
 
         if idx in selected:
+            styles["idx"] = "bold not dim"
             styles["subject"] += " underline"
             styles["project"] += " underline"
             styles["number"] += " underline"
 
         comments_text = comments_text or enumerate_comments(ch.comments)
 
-        elements = [Text(str(idx), style=styles["idx"])]
+        idx_text = f"*{idx}" if idx == cursor_row else str(idx)
+        elements = [Text(idx_text, style=styles["idx"])]
 
         elements.extend(
             [

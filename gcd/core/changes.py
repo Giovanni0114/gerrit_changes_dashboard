@@ -44,6 +44,9 @@ class Changes:
     def count(self) -> int:
         return len(self._changes)
 
+    def visible_count(self) -> int:
+        return len(self._index_map)
+
     def append(self, ch: TrackedChange) -> None:
         self._changes.append(ch)
         self._list_dirty = True
