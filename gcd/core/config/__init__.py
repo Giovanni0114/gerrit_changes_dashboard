@@ -58,6 +58,7 @@ _FIELDS: list[Field] = [
     Field("cache_path", "cache_file", _file_path_parser(DEFAULT_CACHE_FILENAME), example='"./cache.json"'),
     Field("log_path", "log_dir", _dir_path_parser(DEFAULT_LOG_DIRNAME), example='"./log"'),
     Field("show_header", "show_header", _bool_parser(False)),
+    Field("show_ssh_counter", "show_ssh_counter", _bool_parser(False), example="false"),
     Field("hide_tags", "hide_tags", _list_parser(), example='["#HIDE"]'),
     Field("_editor", "editor", _str_parser(None), example='"vim"'),
 ]
@@ -141,6 +142,7 @@ class AppConfig:
     hide_tags: list[object]
 
     show_header: bool | None
+    show_ssh_counter: bool
     layout: Layout = Layout.DEFAULT
     instances: list[GerritInstance]
     _editor: str | None = None
@@ -261,11 +263,6 @@ class AppConfig:
         current_index = layouts.index(self.layout)
         self.layout = layouts[(current_index + 1) % len(layouts)]
         return self.layout
-
-    def generate_rich_footnote(self) -> str:
-        footnote = f"[dim]interval:[/dim] {self.interval}s"
-        # footnote += f" | [dim]layout[/dim]: {self.layout.name}"
-        return footnote
 
     def get_all_enabled_plugins(self) -> set[str]:
         enabled_plugins: set[str] = set()

@@ -5,7 +5,7 @@ import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from queue import Empty, Queue
-from threading import Event, Thread
+from threading import Event, Thread, current_thread, main_thread
 from typing import Literal
 
 from rich.console import Console, Group
@@ -110,7 +110,7 @@ class App:
         self.config = config
         self.changes = Changes(self.config.changes_path)
         self.cache = SshCache(self.config.cache_path)
-        self.gerrit_comm = GerritCommunication()
+        self.gerrit_comm = GerritCommunication(on_request_start=self._on_ssh_request_start)
         self.plugin_manager = PluginManager(self)
 
         self.status_msg: str = ""
@@ -128,12 +128,14 @@ class App:
 
         self.needs_visual_update = False
         self._last_console_size = _console.size
+        self._last_ssh_busy = False
+        self._live: Live | None = None
 
         self._sync_cache_with_changes()
 
         _log.info(
             "app init config=%s instances=%d tracked=%d plugins=%d",
-            self.config.cache_path,
+            self.config.path,
             len(self.config.instances),
             self.changes.count(),
             len(self.plugin_manager.plugins_per_instance),
@@ -564,6 +566,7 @@ class App:
             self.status_msg,
             self.input.hints(),
             ssh_requests=self.gerrit_comm.ssh_request_count,
+            busy=self.gerrit_comm.ssh_busy,
         )
 
         self.changes.set_map(map)
@@ -587,6 +590,23 @@ class App:
         if size != self._last_console_size:
             self._last_console_size = size
             self.needs_visual_update = True
+
+    def _check_ssh_activity(self) -> None:
+        """Flag a repaint when Gerrit SSH activity starts or stops (footer dot)."""
+        busy = self.gerrit_comm.ssh_busy
+        if busy != self._last_ssh_busy:
+            self._last_ssh_busy = busy
+            self.needs_visual_update = True
+
+    def _on_ssh_request_start(self) -> None:
+        """Paint the busy dot before a blocking SSH call freezes the main loop.
+
+        Background threads are skipped; the main loop picks their activity up
+        via _check_ssh_activity.
+        """
+        if self._live is None or current_thread() is not main_thread():
+            return
+        self._live.update(self.build(self.input.prompt()), refresh=True)
 
     # --- AppContext interface (called by InputHandler) ---
 
@@ -887,7 +907,12 @@ class App:
             self._sync_cache_with_changes()
 
             self.status_msg = "[green]Config reloaded[/green]"
-            _log.info("config reloaded instances=%d tracked=%d", len(self.config.instances), self.changes.count())
+            _log.info(
+                "config reloaded config=%s instances=%d tracked=%d",
+                self.config.path,
+                len(self.config.instances),
+                self.changes.count(),
+            )
             return True
         except Exception as exc:
             self.status_msg = f"[red]Config error: {exc}[/red]"
@@ -912,6 +937,7 @@ class App:
                 auto_refresh=False,
                 screen=True,
             ) as live:
+                self._live = live
                 while self.running:
                     time.sleep(self.config.ui_refresh_interval_sec)
                     self.seconds_since_refresh += self.config.ui_refresh_interval_sec
@@ -929,6 +955,7 @@ class App:
                     self._check_pending_editor(live)
 
                     self._check_terminal_resize()
+                    self._check_ssh_activity()
 
                     if self._poll_config_if_due(self.config.ui_refresh_interval_sec):
                         self._start_refresh()
@@ -943,6 +970,7 @@ class App:
         except KeyboardInterrupt:
             pass
         finally:
+            self._live = None
             self.changes.save_changes()
             self.plugin_manager.shutdown()
             _console.print(f"\n[dim]Stopped. {self.exit_msg} {self.changes.count()} change(s) saved. Bye![/dim]")

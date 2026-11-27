@@ -51,6 +51,7 @@ class FakeGerrit:
         self.comments_response: list[dict] = []
         self.review_response: dict = {"success": True}
         self.open_changes: list[dict] = []
+        self.ssh_busy: bool = False
 
     @property
     def ssh_request_count(self) -> int:

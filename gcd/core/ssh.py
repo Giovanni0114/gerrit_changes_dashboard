@@ -1,5 +1,6 @@
 import subprocess
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from gcd.core.logs import ssh_logger
@@ -30,9 +31,21 @@ def _make_failure_ssh_result(duration: float, msg: str) -> SshResult:
 class SSHCommunication:
     request_count = AtomicCounter()
 
+    def __init__(self, on_request_start: Callable[[], None] | None = None) -> None:
+        self.in_flight = AtomicCounter()
+        self.on_request_start = on_request_start
+
     def execute_ssh_request(self, cmd: list[str]) -> SshResult:
         self.request_count.increment()
+        self.in_flight.increment()
+        try:
+            if self.on_request_start is not None:
+                self.on_request_start()
+            return self._run(cmd)
+        finally:
+            self.in_flight.decrement()
 
+    def _run(self, cmd: list[str]) -> SshResult:
         start = time.monotonic()
         _log.info(f"executing {cmd}")
 

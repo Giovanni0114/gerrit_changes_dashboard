@@ -1,5 +1,6 @@
 import json
 import shlex
+from collections.abc import Callable
 from typing import Literal
 
 from gcd.core.logs import ssh_logger
@@ -34,12 +35,16 @@ def _quote_gerrit_argument(value: str) -> str:
 
 
 class GerritCommunication:
-    def __init__(self) -> None:
-        self.ssh_communication = SSHCommunication()
+    def __init__(self, on_request_start: Callable[[], None] | None = None) -> None:
+        self.ssh_communication = SSHCommunication(on_request_start)
 
     @property
     def ssh_request_count(self) -> int:
         return self.ssh_communication.request_count.value()
+
+    @property
+    def ssh_busy(self) -> bool:
+        return self.ssh_communication.in_flight.value() > 0
 
     def _query(self, instance: GerritInstance, *query_args: str) -> list[JsonRecord]:
         base_cmd = _base_ssh_query_cmd(instance)

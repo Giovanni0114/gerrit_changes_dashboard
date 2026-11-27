@@ -99,15 +99,24 @@ def linkify_text(text: str, style: str = "") -> Text:
     return result
 
 
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
 def build_footer(
     config: AppConfig,
     status_msg: str = "",
     hints: str = "",
     ssh_requests: int = 0,
+    busy: bool = False,
 ) -> Text:
-    caption = (
-        f"[dim]config:[/dim] {config.path} | {config.generate_rich_footnote()} | [dim]ssh counter:[/dim] {ssh_requests}"
-    )
+    dot = "[bold yellow]●[/bold yellow]" if busy else "[dim]○[/dim]"
+    instances = _plural(len(config.instances), "instance")
+    plugins = _plural(len(config.get_all_enabled_plugins()), "plugin")
+    caption = f"{dot} | {instances} · {plugins} | [dim]interval:[/dim] {config.interval}s"
+
+    if config.show_ssh_counter:
+        caption += f" | [dim]ssh:[/dim] {ssh_requests}"
 
     if hints:
         caption += f"\n[dim]{hints}[/dim]"
