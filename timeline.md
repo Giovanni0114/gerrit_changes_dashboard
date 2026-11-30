@@ -11,8 +11,8 @@ So, it's usable
   - [x] EPIC003 done - analyzer for comments as plugin
 
 ### nice-to-have
-  - [ ] 010: spinner
-  - [ ] 015: arrows
+  - [x] 010: activity dot (was: spinner)
+  - [x] 015: arrows
   - [x] 020: link in comments
 
 ----

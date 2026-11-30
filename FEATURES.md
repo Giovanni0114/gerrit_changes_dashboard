@@ -27,11 +27,30 @@ If the arrow is used when index is expected:
   operatons, as it would if selected with notation
   - pressing `<esc>` unselects all changes and abort the operaton, as normally would
   - changes should never be selected outside of chosing index input
+  - selection writes notation: toggling rewrites the typed input (`2-4` + row 6 → `2-4,6`)
+  - `<enter>` with nothing selected acts on the cursor row
+
+Full spec in `spec/features/015-arrows/spec.md`.
 
 ---
 
-## Add spinner and countdown to header
+## Activity dot and footer info line
 
-Currently header shows just time of refreshed, and this is often misleading. I
-want to add some sort of rich `Spinner` to indicate when operations are running
-in the background. 
+The header's "refreshed HH:MM:SS" was a misleading freshness signal and gave no
+cue that Gerrit work was in flight. Instead of a spinner/countdown, the footer
+info line shows a static activity dot:
+
+```
+○ | 2 instances · 3 plugins | interval: 30s              (idle)
+● | 2 instances · 3 plugins | interval: 30s | ssh: 12    (busy, show_ssh_counter = true)
+```
+
+- `●` (bold yellow) while any Gerrit SSH request is in flight — refresh,
+  fetch, review operations; `○` (dim) when idle.
+- Tracked by an in-flight counter in `SSHCommunication.execute_ssh_request`.
+  The main loop repaints only when the busy state flips; blocking review ops
+  repaint once on the main thread before the SSH call so the dot is visible
+  while the UI is frozen.
+- Plugin count = unique plugins enabled across instances.
+- SSH request counter is hidden unless `show_ssh_counter = true` (default false).
+- Config path removed from the TUI; it is logged on startup and reload instead.
