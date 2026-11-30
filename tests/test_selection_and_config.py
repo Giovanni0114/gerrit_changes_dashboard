@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from gcd.core import paths
 from gcd.core.config import (
     DEFAULT_CACHE_FILENAME,
     DEFAULT_CHANGES_FILENAME,
@@ -149,9 +150,9 @@ def test_empty_path_config_values_use_defaults(tmp_path):
 
     config = AppConfig(cfg)
 
-    assert config.changes_path == (tmp_path / DEFAULT_CHANGES_FILENAME).resolve()
-    assert config.cache_path == (tmp_path / DEFAULT_CACHE_FILENAME).resolve()
-    assert config.log_path == (tmp_path / DEFAULT_LOG_DIRNAME).resolve()
+    assert config.changes_path == paths.data_dir() / DEFAULT_CHANGES_FILENAME
+    assert config.cache_path == paths.cache_dir() / DEFAULT_CACHE_FILENAME
+    assert config.log_path == paths.state_dir() / DEFAULT_LOG_DIRNAME
 
 
 def test_next_layout_cycles(config):

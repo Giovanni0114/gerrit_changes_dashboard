@@ -86,15 +86,21 @@ def _list_parser(default: list[object] | None = None) -> Parser:
     return parse
 
 
-def _file_path_parser(default: str) -> Parser:
+def _explicit_path(name: str, raw: object, base_dir: Path) -> Path | None:
+    if raw is None or raw == "":
+        return None
+    if not isinstance(raw, str):
+        raise ValueError(f"Invalid value for '{name}': expected a path string, got {raw!r}")
+    return (base_dir / Path(raw).expanduser()).resolve()
+
+
+def _file_path_parser(default: Callable[[], Path]) -> Parser:
     def parse(name: str, raw: object, base_dir: Path) -> Path:
-        if raw is None:
-            value = default
-        elif isinstance(raw, str):
-            value = raw or default
-        else:
-            raise ValueError(f"Invalid value for '{name}': expected a path string, got {raw!r}")
-        path = (base_dir / value).resolve()
+        path = _explicit_path(name, raw, base_dir)
+        if path is None:
+            path = default()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            return path
         parent = path.parent
         if not parent.exists():
             raise ValueError(f"Directory for '{name}' does not exist: {parent}")
@@ -105,15 +111,9 @@ def _file_path_parser(default: str) -> Parser:
     return parse
 
 
-def _dir_path_parser(default: str) -> Parser:
+def _dir_path_parser(default: Callable[[], Path]) -> Parser:
     def parse(name: str, raw: object, base_dir: Path) -> Path:
-        if raw is None:
-            value = default
-        elif isinstance(raw, str):
-            value = raw or default
-        else:
-            raise ValueError(f"Invalid value for '{name}': expected a path string, got {raw!r}")
-        path = (base_dir / value).resolve()
+        path = _explicit_path(name, raw, base_dir) or default()
         if path.exists() and not path.is_dir():
             raise ValueError(f"'{name}' exists but is not a directory: {path}")
         return path

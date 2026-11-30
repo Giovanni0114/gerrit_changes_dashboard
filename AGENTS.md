@@ -13,10 +13,13 @@
 Terminal-based Gerrit review dashboard. Python 3.12+, Rich for the TUI, SSH for
 Gerrit queries (`ssh <host> gerrit query --format=json <hash>`).
 
-Two config files:
-- `config.toml` — app settings (read-only at runtime, managed by `config.py::AppConfig`)
-- `changes.json` — tracked changes (managed by `changes.py::Changes`, mutated
+Two config files (XDG locations, resolved by `gcd/core/paths.py`):
+- `~/.config/gcd/config.toml` — app settings (read-only at runtime, managed by `config.py::AppConfig`)
+- `~/.local/share/gcd/changes.json` — tracked changes (managed by `changes.py::Changes`, mutated
 through the TUI. Manual editing works as a fallback.
+
+Cache lives in `~/.cache/gcd/`, logs in `~/.local/state/gcd/log/`. Tests isolate
+these via an autouse fixture in `tests/conftest.py` — never let tests touch real `$HOME`.
 
 Both files are watched via mtime polling; external edits auto-reload.
 

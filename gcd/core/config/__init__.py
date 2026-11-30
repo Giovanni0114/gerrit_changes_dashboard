@@ -4,6 +4,7 @@ from enum import Enum
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
+from gcd.core import paths
 from gcd.core.logs import app_logger
 from gcd.core.models import GerritHttpConfig, GerritInstance
 
@@ -54,9 +55,25 @@ _FIELDS: list[Field] = [
         example=f'"{Layout.DEFAULT.value}"',
         comment=f"one of: {', '.join(layout.value for layout in Layout)}",
     ),
-    Field("changes_path", "changes_file", _file_path_parser(DEFAULT_CHANGES_FILENAME), example='"./changes.json"'),
-    Field("cache_path", "cache_file", _file_path_parser(DEFAULT_CACHE_FILENAME), example='"./cache.json"'),
-    Field("log_path", "log_dir", _dir_path_parser(DEFAULT_LOG_DIRNAME), example='"./log"'),
+    Field(
+        "changes_path",
+        "changes_file",
+        _file_path_parser(lambda: paths.data_dir() / DEFAULT_CHANGES_FILENAME),
+        example='"~/.local/share/gcd/changes.json"',
+        comment="relative paths resolve against this file's directory",
+    ),
+    Field(
+        "cache_path",
+        "cache_file",
+        _file_path_parser(lambda: paths.cache_dir() / DEFAULT_CACHE_FILENAME),
+        example='"~/.cache/gcd/cache.json"',
+    ),
+    Field(
+        "log_path",
+        "log_dir",
+        _dir_path_parser(lambda: paths.state_dir() / DEFAULT_LOG_DIRNAME),
+        example='"~/.local/state/gcd/log"',
+    ),
     Field("show_header", "show_header", _bool_parser(False)),
     Field("show_ssh_counter", "show_ssh_counter", _bool_parser(False), example="false"),
     Field("hide_tags", "hide_tags", _list_parser(), example='["#HIDE"]'),
@@ -310,4 +327,5 @@ def generate_example_config(path: Path) -> None:
         "# http_verify_tls = true",
     ]
 
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")

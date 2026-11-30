@@ -1,6 +1,9 @@
 run:
     uv run gcd
 
+install:
+    uv tool install --reinstall .
+
 query *args:
     uv run gcd query {{ args }}
 
@@ -25,6 +28,6 @@ test:
     uv run pytest
 
 logs:
-    tail -f log/ssh.log log/app.log log/plugin.log
+    tail -f ${XDG_STATE_HOME:-$HOME/.local/state}/gcd/log/{ssh,app,plugin}.log
 
 mod? queries

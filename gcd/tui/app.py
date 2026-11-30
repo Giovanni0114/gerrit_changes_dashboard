@@ -1021,18 +1021,19 @@ def main() -> None:
     from gcd.cli.query import run as query_run
     from gcd.core.config import generate_example_config
     from gcd.core.logs import setup_logging
+    from gcd.core.paths import default_config_path
 
     parser = argparse.ArgumentParser(description="Gerrit Changes Dashboard")
     parser.add_argument(
         "-c",
         "--config",
-        default=Path(__file__).parents[2] / "config.toml",
-        help="Path to TOML config file (default: config.toml)",
+        default=default_config_path(),
+        help="Path to TOML config file (default: %(default)s)",
     )
     parser.add_argument(
         "--init",
         action="store_true",
-        help="Generate example config.toml, then exit",
+        help="Generate example config, then exit",
     )
     parser.add_argument(
         "--clear-cache",

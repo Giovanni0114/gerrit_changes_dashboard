@@ -12,39 +12,52 @@ Terminal dashboard for monitoring Gerrit code review approvals, built with
 - Color-coded approval values (+2 green, +1 light green, 0 dim, -1 yellow, -2 red)
 - Clickable Gerrit change numbers (OSC 8 terminal hyperlinks)
 
-## Requirements
+## Installation
 
-Python 3.12+ with dependencies managed by `uv`:
+Python 3.12+. Install system-wide as a `uv` tool:
 
 ```bash
-uv sync
+uv tool install .
 ```
 
-This installs:
-- **rich** — Terminal rendering and UI
-- **pytest** (dev) — Testing
+Re-install after pulling changes with `just install` (`uv tool install --reinstall .`).
+
+For development, `uv sync --dev` and run with `uv run gcd`.
 
 ## Usage
 
 Generate an example config:
 
 ```bash
-python3 gerrit_changes_dashboard.py --init
+gcd --init
 ```
 
-This creates `config.toml` with example settings. Edit it to configure your Gerrit instances, email, and other preferences.
+This creates `~/.config/gcd/config.toml` with example settings. Edit it to configure your Gerrit instances, email, and other preferences.
 
 Then run the dashboard:
 
 ```bash
-python3 gerrit_changes_dashboard.py
+gcd
 ```
 
 Or specify a custom config file:
 
 ```bash
-python3 gerrit_changes_dashboard.py --config /path/to/custom/config.toml
+gcd --config /path/to/custom/config.toml
 ```
+
+### File locations
+
+Files follow the XDG base directory spec (`$XDG_*_HOME` is honoured):
+
+| File | Default location | Config key |
+|---|---|---|
+| config | `~/.config/gcd/config.toml` | `--config` |
+| tracked changes | `~/.local/share/gcd/changes.json` | `changes_file` |
+| SSH data cache | `~/.cache/gcd/cache.json` | `cache_file` |
+| logs | `~/.local/state/gcd/log/` | `log_dir` |
+
+Explicit relative paths in the config resolve against the config file's directory; `~` is expanded.
 
 ### CLI board
 

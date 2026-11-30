@@ -108,6 +108,13 @@ class FakeGerrit:
         return dict(self.review_response)
 
 
+@pytest.fixture(autouse=True)
+def _isolated_xdg(tmp_path, monkeypatch):
+    """Keep default (XDG) paths out of the real home directory."""
+    for var in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+        monkeypatch.setenv(var, str(tmp_path / "xdg" / var.lower()))
+
+
 @pytest.fixture
 def config_path(tmp_path):
     """Write a minimal valid config + empty state files under tmp_path."""
