@@ -1,3 +1,19 @@
+## System-wide install (XDG file locations)
+
+`gcd` must work when installed as a tool (`uv tool install .`), independent of the
+repo checkout. Default file locations follow the XDG base directory spec:
+
+- config: `$XDG_CONFIG_HOME/gcd/config.toml` (`--config` default)
+- changes: `$XDG_DATA_HOME/gcd/changes.json`
+- cache: `$XDG_CACHE_HOME/gcd/cache.json`
+- logs: `$XDG_STATE_HOME/gcd/log/`
+
+Default dirs are created on demand. Explicit `changes_file`/`cache_file`/`log_dir`
+still resolve relative to the config file and expand `~`. Hand-rolled XDG (no
+`platformdirs`), no automatic migration of repo-local files.
+
+---
+
 ## Gerrit HTTP connection configuration
 
 Add optional per-instance `http_*` settings for future Gerrit REST API clients:
