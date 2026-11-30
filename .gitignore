@@ -1,10 +1,7 @@
 changes.json
 __pycache__/
 uv.lock
-spec
-.authorized_tokens
-config.toml
+spec/
 log/
-pm
-cache.json
-queries
+pm/
+queries/
