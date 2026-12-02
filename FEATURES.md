@@ -1,3 +1,14 @@
+## Board change comments
+
+Run `gcd board comments <change> [--json]` to read all published comments
+visible to you, including inline comments on older patch sets. Select a
+Gerrit instance by name, use the configured default, or look up a bare change
+number across all instances.
+
+Full spec in `spec/features/027-board-comments/spec.md`.
+
+---
+
 ## System-wide install (XDG file locations)
 
 `gcd` must work when installed as a tool (`uv tool install .`), independent of the
