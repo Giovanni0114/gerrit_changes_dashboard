@@ -14,6 +14,10 @@ GerritReviewSubcommand = Literal["abandon", "code-review", "label", "message", "
 JsonRecord = dict[str, object]
 
 
+class GerritQueryError(RuntimeError):
+    """The server did not return a usable result for the query."""
+
+
 def _base_ssh_cmd(instance: GerritInstance) -> list[str]:
     return ["ssh", "-x", "-p", str(instance.port), instance.host, "gerrit"]
 
@@ -131,6 +135,32 @@ class GerritCommunication:
             return next(iter(changes))
 
         return {"error": "Change not found"}
+
+    def lookup_change_by_number(
+        self, instance: GerritInstance, number: int, *, include_comments: bool = False
+    ) -> JsonRecord | None:
+        flags = ("--comments", "--patch-sets") if include_comments else ()
+        try:
+            records = self._query(instance, *flags, f"change:{number}")
+        except OSError as ex:
+            raise GerritQueryError(str(ex)) from ex
+
+        for record in records:
+            if "error" in record:
+                raise GerritQueryError(str(record["error"] or "SSH query failed"))
+            if record.get("type") == "error":
+                raise GerritQueryError(str(record.get("message") or "Gerrit query failed"))
+
+        if not records:
+            return None
+        if len(records) != 1:
+            raise GerritQueryError(f"Gerrit returned multiple results for change {number}")
+
+        record = records[0]
+        returned_number = record.get("number")
+        if str(returned_number) != str(number):
+            raise GerritQueryError(f"Gerrit returned change number {returned_number!r} for change {number}")
+        return record
 
     def query_change_comments(self, instance: GerritInstance, change_id: str) -> CommentQueryResult:
         changes = self._query(instance, change_id, "--comments")
