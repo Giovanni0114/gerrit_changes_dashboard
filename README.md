@@ -82,6 +82,19 @@ uv run gcd board --json
 uv run gcd board --reload --json
 ```
 
+Read all published comments visible to you on a Gerrit change, including inline
+comments on older patch sets:
+
+```bash
+uv run gcd board comments staging:12345    # Named instance
+uv run gcd board comments :12345 --json    # Default instance, JSON output
+uv run gcd board comments 12345            # Search all configured instances
+```
+
+The change can be untracked. A bare number must match exactly one instance; if
+it matches multiple instances, use an explicit selector. If an instance can't
+be queried, use an explicit selector to avoid an incomplete lookup.
+
 ## Keyboard shortcuts
 
 ### Main Screen

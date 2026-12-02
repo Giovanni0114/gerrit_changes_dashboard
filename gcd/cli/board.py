@@ -5,12 +5,27 @@ from concurrent.futures import ThreadPoolExecutor
 
 from rich.console import Console
 
+from gcd.cli import board_comments
 from gcd.cli.query import render_table
 from gcd.core.cache import SshCache
 from gcd.core.changes import Changes
 from gcd.core.config import AppConfig
 from gcd.core.gerrit import GerritCommunication
 from gcd.core.models import ApprovalEntry, GerritInstance, TrackedChange
+
+
+def configure_parser(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--json", action="store_true", help="Emit JSON instead of tables")
+    parser.add_argument("--reload", action="store_true", help="Refresh tracked changes from Gerrit and update cache")
+    operations = parser.add_subparsers(dest="board_operation")
+    comments = operations.add_parser("comments", help="Show published comments on a Gerrit change")
+    comments.add_argument(
+        "selector",
+        metavar="change",
+        type=board_comments.parse_selector,
+        help="Change number (search all instances), instance:number, or :number (default instance)",
+    )
+    comments.add_argument("--json", dest="comments_json", action="store_true", help="Emit JSON instead of text")
 
 
 def _record(ch: TrackedChange, error: str | None = None) -> dict:
@@ -128,6 +143,9 @@ def run(
     comm: GerritCommunication | None = None,
     console: Console | None = None,
 ) -> int:
+    if getattr(args, "board_operation", None) == "comments":
+        return board_comments.run(config, args, comm, console)
+
     changes = Changes(config.changes_path).get_all()
     if not changes:
         if args.json:

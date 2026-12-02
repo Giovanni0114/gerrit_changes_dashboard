@@ -50,7 +50,7 @@ class GerritCommunication:
     def ssh_busy(self) -> bool:
         return self.ssh_communication.in_flight.value() > 0
 
-    def _query(self, instance: GerritInstance, *query_args: str) -> list[JsonRecord]:
+    def _query(self, instance: GerritInstance, *query_args: str, include_stats: bool = False) -> list[JsonRecord]:
         base_cmd = _base_ssh_query_cmd(instance)
         cmd = [*base_cmd, *query_args]
 
@@ -59,7 +59,8 @@ class GerritCommunication:
         if not result.ok() or result.data is None:
             return [{"error": result.msg}]
 
-        lines = result.data.splitlines()
+        # Gerrit delimits JSON records with LF; other Unicode line separators can occur inside strings.
+        lines = result.data.split("\n")
         changes: list[JsonRecord] = []
 
         for line in lines:
@@ -84,8 +85,9 @@ class GerritCommunication:
             else:
                 if obj.get("type") == "stats":
                     _log.info(f"ssh gerrit query stats: {obj}")
-                else:
-                    changes.append(obj)
+                    if not include_stats:
+                        continue
+                changes.append(obj)
 
         return changes
 
@@ -141,7 +143,7 @@ class GerritCommunication:
     ) -> JsonRecord | None:
         flags = ("--comments", "--patch-sets") if include_comments else ()
         try:
-            records = self._query(instance, *flags, f"change:{number}")
+            records = self._query(instance, *flags, f"change:{number}", include_stats=True)
         except OSError as ex:
             raise GerritQueryError(str(ex)) from ex
 
@@ -150,6 +152,11 @@ class GerritCommunication:
                 raise GerritQueryError(str(record["error"] or "SSH query failed"))
             if record.get("type") == "error":
                 raise GerritQueryError(str(record.get("message") or "Gerrit query failed"))
+
+        stats = records.pop() if records and records[-1].get("type") == "stats" else {}
+        row_count = stats.get("rowCount")
+        if type(row_count) is not int or row_count != len(records) or stats.get("moreChanges"):
+            raise GerritQueryError(f"Gerrit returned an incomplete query response for change {number}")
 
         if not records:
             return None

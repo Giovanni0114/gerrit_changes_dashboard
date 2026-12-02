@@ -92,7 +92,9 @@ def test_query_change_comments_returns_error_for_ssh_failure(ssh_communication: 
 @pytest.mark.parametrize("include_comments", [False, True])
 @patch("gcd.core.gerrit.SSHCommunication")
 def test_lookup_change_by_number_uses_exact_query(ssh: MagicMock, include_comments: bool) -> None:
-    ssh.return_value.execute_ssh_request.return_value = SshResult(True, 0.1, data='{"number":"123"}\n{"type":"stats"}')
+    ssh.return_value.execute_ssh_request.return_value = SshResult(
+        True, 0.1, data='{"number":"123"}\n{"type":"stats","rowCount":1}'
+    )
 
     assert GerritCommunication().lookup_change_by_number(_instance(), 123, include_comments=include_comments) == {
         "number": "123"
@@ -116,8 +118,8 @@ def test_lookup_change_by_number_returns_none_on_no_match(ssh: MagicMock) -> Non
         (SshResult(False, 0.1, msg="connection failed"), "connection failed"),
         (SshResult(True, 0.1, data='{"type":"error","message":"query disabled"}'), "query disabled"),
         (SshResult(True, 0.1, data='{"number":123}\nnot json'), "Expecting value"),
-        (SshResult(True, 0.1, data='{"number":124}'), "124"),
-        (SshResult(True, 0.1, data='{"number":123}\n{"number":123}'), "multiple"),
+        (SshResult(True, 0.1, data='{"number":124}\n{"type":"stats","rowCount":1}'), "124"),
+        (SshResult(True, 0.1, data='{"number":123}\n{"number":123}\n{"type":"stats","rowCount":2}'), "multiple"),
         (OSError("ssh executable missing"), "ssh executable missing"),
     ],
 )
@@ -133,3 +135,31 @@ def test_lookup_change_by_number_rejects_failed_queries(
 
     with pytest.raises(gerrit.GerritQueryError, match=diagnostic):
         GerritCommunication().lookup_change_by_number(_instance(), 123)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        "",
+        '{"number":123}',
+        '{"type":"stats","rowCount":1}',
+        '{"number":123}\n{"type":"stats","rowCount":0}',
+        '{"type":"stats","rowCount":1}\n{"number":123}',
+        '{"number":123}\n{"type":"stats","rowCount":1,"moreChanges":true}',
+    ],
+)
+@patch("gcd.core.gerrit.SSHCommunication")
+def test_lookup_change_by_number_rejects_incomplete_response(ssh: MagicMock, data: str) -> None:
+    ssh.return_value.execute_ssh_request.return_value = SshResult(True, 0.1, data=data)
+
+    with pytest.raises(gerrit.GerritQueryError, match="incomplete"):
+        GerritCommunication().lookup_change_by_number(_instance(), 123)
+
+
+@patch("gcd.core.gerrit.SSHCommunication")
+def test_lookup_change_by_number_preserves_unicode_in_json_rows(ssh: MagicMock) -> None:
+    change = {"number": 123, "comments": [{"message": "before\u0085after"}]}
+    wire = json.dumps(change, ensure_ascii=False) + '\n{"type":"stats","rowCount":1}'
+    ssh.return_value.execute_ssh_request.return_value = SshResult(True, 0.1, data=wire)
+
+    assert GerritCommunication().lookup_change_by_number(_instance(), 123, include_comments=True) == change

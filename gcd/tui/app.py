@@ -1017,7 +1017,7 @@ def main() -> None:
     import argparse
     import sys
 
-    from gcd.cli.board import run as board_run
+    from gcd.cli import board
     from gcd.cli.query import run as query_run
     from gcd.core.config import generate_example_config
     from gcd.core.logs import setup_logging
@@ -1061,15 +1061,13 @@ def main() -> None:
     query_parser.add_argument("--limit", type=int, help="limit:N")
     query_parser.add_argument("--json", action="store_true", help="Emit JSON instead of a table")
 
-    board_parser = subparsers.add_parser("board", help="Print tracked changes from local cache")
-    board_parser.add_argument("--json", action="store_true", help="Emit JSON instead of tables")
-    board_parser.add_argument(
-        "--reload",
-        action="store_true",
-        help="Refresh tracked changes from Gerrit and update cache",
-    )
+    board_parser = subparsers.add_parser("board", help="List tracked changes or run an operation on a change")
+    board.configure_parser(board_parser)
 
     args = parser.parse_args()
+    show_comments = getattr(args, "board_operation", None) == "comments"
+    if show_comments and (args.json or args.reload):
+        board_parser.error("board listing options cannot be used with comments; use comments --json for JSON output")
     config_path = Path(args.config)
 
     if args.init:
@@ -1078,18 +1076,25 @@ def main() -> None:
         sys.exit(0)
 
     if not config_path.exists():
-        print(f"Config file not found: {config_path}")
-        print("Run with --init to generate an example, or create it manually.")
+        stream = sys.stderr if show_comments else sys.stdout
+        print(f"Config file not found: {config_path}", file=stream)
+        print("Run with --init to generate an example, or create it manually.", file=stream)
         sys.exit(1)
 
-    config = AppConfig(config_path)
+    try:
+        config = AppConfig(config_path)
+    except (OSError, ValueError) as ex:
+        if not show_comments:
+            raise
+        print(f"Could not load config {config_path}: {ex}", file=sys.stderr)
+        sys.exit(1)
     setup_logging(config.log_path)
     _log.info("startup config=%s logs=%s", config_path, config.log_path)
 
     if args.command == "query":
         sys.exit(query_run(config, args))
     if args.command == "board":
-        sys.exit(board_run(config, args))
+        sys.exit(board.run(config, args))
 
     if args.clear_cache:
         config.cache_path.unlink(missing_ok=True)
