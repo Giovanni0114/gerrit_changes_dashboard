@@ -1,3 +1,13 @@
+## Add tracked changes from the CLI
+
+Run `gcd board add <change> [<change> ...]` to add Gerrit changes to the
+TUI board using the same selectors as `gcd board comments`. Every change
+must resolve before anything is saved. Existing tracked entries are kept.
+
+Full spec in `spec/features/028-board-add/spec.md`.
+
+---
+
 ## Board change comments
 
 Run `gcd board comments <change> [--json]` to read all published comments
