@@ -1,3 +1,12 @@
+## List configured Gerrit instances
+
+Run `gcd board instances` to see the configured names, SSH host and port, and
+which instance is the default. Board subcommands are discoverable from `--help`.
+
+Full spec in `spec/features/029-board-instances/spec.md`.
+
+---
+
 ## Add tracked changes from the CLI
 
 Run `gcd board add <change> [<change> ...]` to add Gerrit changes to the
