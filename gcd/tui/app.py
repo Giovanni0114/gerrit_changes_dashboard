@@ -1061,13 +1061,14 @@ def main() -> None:
     query_parser.add_argument("--limit", type=int, help="limit:N")
     query_parser.add_argument("--json", action="store_true", help="Emit JSON instead of a table")
 
-    board_parser = subparsers.add_parser("board", help="List tracked changes or run an operation on a change")
+    board_parser = subparsers.add_parser("board", help=board.BOARD_HELP)
     board.configure_parser(board_parser)
 
     args = parser.parse_args()
-    show_comments = getattr(args, "board_operation", None) == "comments"
-    if show_comments and (args.json or args.reload):
-        board_parser.error("board listing options cannot be used with comments; use comments --json for JSON output")
+    board_operation = getattr(args, "board_operation", None)
+    if board_operation and (args.json or args.reload):
+        hint = "; use comments --json for JSON output" if board_operation == "comments" else ""
+        board_parser.error(f"board listing options cannot be used with {board_operation}{hint}")
     config_path = Path(args.config)
 
     if args.init:
@@ -1076,7 +1077,7 @@ def main() -> None:
         sys.exit(0)
 
     if not config_path.exists():
-        stream = sys.stderr if show_comments else sys.stdout
+        stream = sys.stderr if board_operation else sys.stdout
         print(f"Config file not found: {config_path}", file=stream)
         print("Run with --init to generate an example, or create it manually.", file=stream)
         sys.exit(1)
@@ -1084,7 +1085,7 @@ def main() -> None:
     try:
         config = AppConfig(config_path)
     except (OSError, ValueError) as ex:
-        if not show_comments:
+        if not board_operation:
             raise
         print(f"Could not load config {config_path}: {ex}", file=sys.stderr)
         sys.exit(1)

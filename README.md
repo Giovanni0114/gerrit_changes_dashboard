@@ -82,6 +82,25 @@ uv run gcd board --json
 uv run gcd board --reload --json
 ```
 
+List configured Gerrit instance names and SSH endpoints, with the default
+marked. Use `board --help` to see all board subcommands:
+
+```bash
+uv run gcd board instances
+uv run gcd board --help
+```
+
+Add one or more Gerrit changes to the TUI board:
+
+```bash
+uv run gcd board add 12345 staging:23456 :34567
+```
+
+A bare number must match exactly one configured instance. Use `instance:number`
+to select a named instance or `:number` to select the default. The command
+verifies all changes before saving and skips changes that are already tracked.
+An open TUI picks up saved changes on its next reload.
+
 Read all published comments visible to you on a Gerrit change, including inline
 comments on older patch sets:
 

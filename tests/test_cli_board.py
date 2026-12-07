@@ -4,6 +4,7 @@ import argparse
 import json
 import sys
 from io import StringIO
+from pathlib import Path
 from threading import Event
 
 import pytest
@@ -13,6 +14,7 @@ from gcd.cli.board import run
 from gcd.cli.query import render_table
 from gcd.core.cache import SshCache
 from gcd.core.models import ApprovalEntry, TrackedChange
+from gcd.core.ssh import SSHCommunication, SshResult
 from gcd.tui import app as app_module
 
 
@@ -451,3 +453,152 @@ def test_main_dispatches_board_flags(config_path, monkeypatch, extra_args, expec
 
     assert exit_info.value.code == 7
     assert received == [expected]
+
+
+@pytest.fixture
+def add_to_board(config_path, monkeypatch):
+    def invoke(*selectors, responses):
+        def execute(_self, command):
+            host = command[4]
+            number = int(command[-1].removeprefix("change:"))
+            response = responses[(host, number)]
+            if isinstance(response, str):
+                return SshResult(False, 0.1, msg=response)
+            rows = [_gerrit_change(number, "Example change")] if response else []
+            rows.append({"type": "stats", "rowCount": len(rows)})
+            return SshResult(True, 0.1, data="\n".join(json.dumps(row) for row in rows))
+
+        monkeypatch.setattr(SSHCommunication, "execute_ssh_request", execute)
+        monkeypatch.setattr(sys, "argv", ["gcd", "--config", str(config_path), "board", "add", *selectors])
+        with pytest.raises(SystemExit) as exit_info:
+            app_module.main()
+        return exit_info.value.code
+
+    return invoke
+
+
+def test_board_add_saves_changes_for_an_open_tui(app, config, add_to_board, capsys):
+    status = add_to_board(
+        "staging:101",
+        ":101",
+        "102",
+        responses={
+            ("gerrit-staging.example.com", 101): True,
+            ("gerrit.example.com", 101): True,
+            ("gerrit.example.com", 102): False,
+            ("gerrit-staging.example.com", 102): True,
+        },
+    )
+
+    assert status == 0
+    assert capsys.readouterr().out.splitlines() == ["Added staging:101", "Added prod:101", "Added staging:102"]
+    assert app.reload_config()
+    assert [(ch.instance, ch.number) for ch in app.changes.get_all()] == [
+        ("staging", 101),
+        ("prod", 101),
+        ("staging", 102),
+    ]
+    assert json.loads(config.cache_path.read_text()) == {}
+
+
+def test_board_add_preserves_existing_entries_and_skips_repeats(config, add_to_board, capsys):
+    existing = {"number": 101, "instance": "prod", "deleted": True, "comments": ["Keep this note"]}
+    _track(config, existing)
+
+    assert (
+        add_to_board(
+            ":101",
+            "prod:102",
+            ":102",
+            responses={("gerrit.example.com", 101): True, ("gerrit.example.com", 102): True},
+        )
+        == 0
+    )
+
+    assert json.loads(config.changes_path.read_text()) == [existing, {"number": 102, "instance": "prod"}]
+    assert "Already tracked prod:101" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("selector", "prod", "staging", "diagnostic", "status"),
+    [
+        (":0", None, None, "expected a positive change number", 2),
+        ("unknown:102", None, None, "Unknown Gerrit instance", 1),
+        (":102", False, None, "Change not found", 1),
+        ("102", True, True, "prod:102, staging:102", 1),
+        ("102", True, "connection failed", "Could not verify a unique change", 1),
+    ],
+)
+def test_board_add_rejects_entire_batch_if_a_selector_fails(
+    config, add_to_board, capsys, selector, prod, staging, diagnostic, status
+):
+    before = config.changes_path.read_bytes()
+    responses = {("gerrit.example.com", 101): True}
+    if prod is not None:
+        responses[("gerrit.example.com", 102)] = prod
+    if staging is not None:
+        responses[("gerrit-staging.example.com", 102)] = staging
+
+    assert add_to_board(":101", selector, responses=responses) == status
+
+    out, err = capsys.readouterr()
+    assert not out
+    assert diagnostic in err
+    assert config.changes_path.read_bytes() == before
+
+
+def test_board_add_keeps_existing_file_when_saving_fails(config, add_to_board, capsys, monkeypatch):
+    _track(config, {"number": 101, "instance": "prod"})
+    before = config.changes_path.read_bytes()
+
+    def fail_replace(_path: Path, target: Path) -> Path:
+        assert target == config.changes_path
+        raise OSError("Could not replace the board file")
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+
+    assert add_to_board(":102", responses={("gerrit.example.com", 102): True}) == 1
+
+    out, err = capsys.readouterr()
+    assert not out
+    assert "Could not replace the board file" in err
+    assert config.changes_path.read_bytes() == before
+
+
+def test_board_instances_lists_ssh_endpoints_and_default_from_config_only(
+    config_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config_path.write_text(config_path.read_text() + "port = 29418\n")
+    config_path.with_name("changes.json").write_text("invalid JSON")
+
+    def reject_ssh(_self: SSHCommunication, _command: list[str]) -> SshResult:
+        raise AssertionError("board instances must not query Gerrit")
+
+    monkeypatch.setattr(SSHCommunication, "execute_ssh_request", reject_ssh)
+    monkeypatch.setattr(sys, "argv", ["gcd", "--config", str(config_path), "board", "instances"])
+
+    with pytest.raises(SystemExit) as exit_info:
+        app_module.main()
+
+    assert exit_info.value.code == 0
+    out, err = capsys.readouterr()
+    assert not err
+    assert [line.split() for line in out.splitlines()] == [
+        ["prod", "gerrit.example.com", "22", "(default)"],
+        ["staging", "gerrit-staging.example.com", "29418"],
+    ]
+
+
+@pytest.mark.parametrize("args", [("--help",), ("board", "--help")])
+def test_cli_help_lists_board_subcommands(
+    args: tuple[str, ...], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["gcd", *args])
+
+    with pytest.raises(SystemExit) as exit_info:
+        app_module.main()
+
+    assert exit_info.value.code == 0
+    out = capsys.readouterr().out
+    for subcommand in ("add", "comments", "instances"):
+        assert subcommand in out

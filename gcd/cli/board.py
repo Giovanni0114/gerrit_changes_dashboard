@@ -6,26 +6,71 @@ from concurrent.futures import ThreadPoolExecutor
 from rich.console import Console
 
 from gcd.cli import board_comments
+from gcd.cli.board_selector import SELECTOR_HELP, ChangeSelector, parse_selector, resolve_instance
 from gcd.cli.query import render_table
 from gcd.core.cache import SshCache
 from gcd.core.changes import Changes
 from gcd.core.config import AppConfig
-from gcd.core.gerrit import GerritCommunication
+from gcd.core.gerrit import GerritCommunication, GerritQueryError
 from gcd.core.models import ApprovalEntry, GerritInstance, TrackedChange
+
+_SUBCOMMAND_HELP = {
+    "add": "Add Gerrit changes to the TUI board",
+    "comments": "Show published comments on a Gerrit change",
+    "instances": "List configured Gerrit instances",
+}
+BOARD_HELP = f"List tracked changes or run: {', '.join(_SUBCOMMAND_HELP)}"
 
 
 def configure_parser(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--json", action="store_true", help="Emit JSON instead of tables")
+    parser.add_argument("--json", action="store_true", help="List tracked changes as JSON instead of tables")
     parser.add_argument("--reload", action="store_true", help="Refresh tracked changes from Gerrit and update cache")
-    operations = parser.add_subparsers(dest="board_operation")
-    comments = operations.add_parser("comments", help="Show published comments on a Gerrit change")
-    comments.add_argument(
-        "selector",
-        metavar="change",
-        type=board_comments.parse_selector,
-        help="Change number (search all instances), instance:number, or :number (default instance)",
-    )
+    operations = parser.add_subparsers(dest="board_operation", title="subcommands")
+    subcommands = {name: operations.add_parser(name, help=help_text) for name, help_text in _SUBCOMMAND_HELP.items()}
+    add = subcommands["add"]
+    add.add_argument("selectors", metavar="change", nargs="+", type=parse_selector, help=SELECTOR_HELP)
+    comments = subcommands["comments"]
+    comments.add_argument("selector", metavar="change", type=parse_selector, help=SELECTOR_HELP)
     comments.add_argument("--json", dest="comments_json", action="store_true", help="Emit JSON instead of text")
+
+
+def _add(config: AppConfig, selectors: list[ChangeSelector], comm: GerritCommunication | None) -> int:
+    communication = comm if comm is not None else GerritCommunication()
+    confirmed: list[TrackedChange] = []
+    for selector in selectors:
+        instance_name, number = selector
+        target = str(number) if instance_name is None else f"{instance_name}:{number}"
+        try:
+            instance = resolve_instance(config, communication, selector)
+            target = f"{instance.name}:{number}"
+            # Bare numbers were already verified while resolving their instance.
+            if instance_name is not None and communication.lookup_change_by_number(instance, number) is None:
+                raise ValueError("Change not found")
+        except (GerritQueryError, ValueError) as ex:
+            print(f"gcd board add: {target}: {ex}", file=sys.stderr)
+            return 1
+        confirmed.append(TrackedChange(number=number, instance=instance.name))
+
+    messages = []
+    try:
+        changes = Changes(config.changes_path)
+        tracked = {ch.id for ch in changes.get_all()}
+        for ch in confirmed:
+            target = f"{ch.instance}:{ch.number}"
+            if ch.id in tracked:
+                messages.append(f"Already tracked {target}")
+            else:
+                changes.append(ch)
+                tracked.add(ch.id)
+                messages.append(f"Added {target}")
+        changes.save_changes()
+    except (OSError, ValueError, RuntimeError) as ex:
+        print(f"gcd board add: {config.changes_path}: {ex}", file=sys.stderr)
+        return 1
+
+    for message in messages:
+        print(message)
+    return 0
 
 
 def _record(ch: TrackedChange, error: str | None = None) -> dict:
@@ -143,8 +188,17 @@ def run(
     comm: GerritCommunication | None = None,
     console: Console | None = None,
 ) -> int:
-    if getattr(args, "board_operation", None) == "comments":
+    operation = getattr(args, "board_operation", None)
+    if operation == "add":
+        return _add(config, args.selectors, comm)
+    if operation == "comments":
         return board_comments.run(config, args, comm, console)
+    if operation == "instances":
+        default = config.default_instance.name
+        for instance in config.instances:
+            marker = "\t(default)" if instance.name == default else ""
+            print(f"{instance.name}\t{instance.host}\t{instance.port}{marker}")
+        return 0
 
     changes = Changes(config.changes_path).get_all()
     if not changes:

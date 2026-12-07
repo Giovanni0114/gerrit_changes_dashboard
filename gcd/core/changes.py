@@ -1,5 +1,11 @@
 import json
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from fcntl import LOCK_EX, flock
 from pathlib import Path
+from stat import S_IMODE
+from tempfile import NamedTemporaryFile
 
 from gcd.core.logs import app_logger
 from gcd.core.models import ChangeIdentifier, TrackedChange
@@ -7,11 +13,40 @@ from gcd.core.models import ChangeIdentifier, TrackedChange
 _logger = app_logger()
 
 
+def _file_version(stat: os.stat_result) -> tuple[int, int, int]:
+    return stat.st_ino, stat.st_mtime_ns, stat.st_size
+
+
+@contextmanager
+def _lock_file(path: Path) -> Iterator[Path]:
+    target = path.resolve()
+    # Lock a stable file because replacing the JSON file changes its inode.
+    with target.with_name(target.name + ".lock").open("a") as lock:
+        flock(lock, LOCK_EX)
+        yield target
+
+
+def _write_json(path: Path, data: list[dict]) -> None:
+    temporary = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
+            temporary = Path(file.name)
+            if path.exists():
+                os.fchmod(file.fileno(), S_IMODE(path.stat().st_mode))
+            file.write(json.dumps(data, indent=2) + "\n")
+            file.flush()
+            os.fsync(file.fileno())
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 class Changes:
     path: Path
     _changes: list[TrackedChange]
 
-    _file_mtime: float
+    _loaded_version: tuple[int, int, int]
     _list_dirty: bool
     _index_map: list
 
@@ -23,18 +58,17 @@ class Changes:
         self._list_dirty = False
 
         if not self.path.exists() or self.path.stat().st_size == 0:
-            self.path.write_text(json.dumps([], indent=2) + "\n")
+            with _lock_file(self.path) as target:
+                if not target.exists() or target.stat().st_size == 0:
+                    _write_json(target, [])
 
         self.load_changes()
 
-    def _mtime(self) -> float:
-        try:
-            return self.path.stat().st_mtime
-        except OSError:
-            return 0.0
-
     def is_file_changed(self) -> bool:
-        return self._mtime() != self._file_mtime
+        try:
+            return _file_version(self.path.stat()) != self._loaded_version
+        except OSError:
+            return True
 
     def has_any_modified_changes(self) -> bool:
         return self._list_dirty or any(ch.modified for ch in self._changes)
@@ -129,7 +163,9 @@ class Changes:
 
     def load_changes(self):
         new_changes = []
-        data = json.loads(self.path.read_text(encoding="utf-8"))
+        with self.path.open(encoding="utf-8") as file:
+            version = _file_version(os.fstat(file.fileno()))
+            data = json.load(file)
         if not isinstance(data, list):
             raise ValueError(f"Changes json file {self.path} is not a list")
 
@@ -154,10 +190,13 @@ class Changes:
 
         self._changes = new_changes
         self._list_dirty = False
-        self._file_mtime = self._mtime()
+        self._loaded_version = version
 
     def save_changes(self) -> bool:
-        if self.has_any_modified_changes():
+        if not self.has_any_modified_changes():
+            return False
+
+        with _lock_file(self.path) as target:
             if self.is_file_changed():
                 # TODO handle this better, maybe  try to merge changes instead of just throwing an error
                 raise RuntimeError("Conflict detected: changes file has been modified by another process")
@@ -183,11 +222,10 @@ class Changes:
                     change["comments"] = ch.comments
 
                 data.append(change)
-                ch.modified = False
 
-            self.path.write_text(json.dumps(data, indent=2) + "\n")
-            self._file_mtime = self._mtime()
+            _write_json(target, data)
+            self._loaded_version = _file_version(target.stat())
+            for ch in self._changes:
+                ch.modified = False
             self._list_dirty = False
             return True
-
-        return False
