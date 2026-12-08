@@ -7,9 +7,15 @@ notice terminal resizes itself since the thread no longer covers them.
 
 from __future__ import annotations
 
+import sys
 from unittest.mock import MagicMock, call
 
+import pytest
+
 import gcd.tui.app as app_module
+from gcd.core.config import Layout
+from gcd.core.live_board import LiveBoard, LiveBoardError, lookup_row
+from gcd.core.models import TrackedChange
 
 
 def test_visual_update_forces_refresh_when_needed(app):
@@ -21,6 +27,118 @@ def test_visual_update_forces_refresh_when_needed(app):
 
     assert live.update.call_args == call("RENDERABLE", refresh=True)
     assert app.needs_visual_update is False
+
+
+@pytest.fixture
+def owner(app, live_runtime):
+    with LiveBoard(app.changes.path) as live_board:
+        app._live_board = live_board
+        yield live_board
+
+
+def _identity(record: dict) -> tuple[str, int]:
+    return record["instance"], record["number"]
+
+
+def test_live_snapshot_follows_completed_paint(app, owner):
+    change = TrackedChange(42, "staging", comments=["before"])
+    app.changes.append(change)
+    app.changes.append(TrackedChange(42, "prod"))
+    live = MagicMock()
+    app.config.layout = Layout.DEFAULT
+    app.needs_visual_update = True
+    app.visual_update_if_needed(live)
+
+    def lookup_during_paint(*args, **kwargs):
+        old = lookup_row(owner.changes_path, 1)
+        assert _identity(old) == ("staging", 42)
+        assert old["comments"] == ["before"]
+
+    change.comments.append("after")
+    live.update.side_effect = lookup_during_paint
+    app.config.layout = Layout.INSTANCES
+    app.needs_visual_update = True
+    app.visual_update_if_needed(live)
+    assert _identity(lookup_row(owner.changes_path, 1)) == ("prod", 42)
+    assert lookup_row(owner.changes_path, 2)["comments"] == ["before", "after"]
+
+
+@pytest.mark.parametrize(
+    ("layout", "expected"),
+    [
+        (Layout.DEFAULT, [("staging", 42), ("prod", 42), ("staging", 43), ("staging", 42)]),
+        (Layout.INSTANCES, [("prod", 42), ("staging", 42), ("staging", 43), ("staging", 42)]),
+        (Layout.TAGS, [("prod", 42), ("staging", 42), ("staging", 42)]),
+        (Layout.PROJECTS, [("staging", 43), ("prod", 42), ("staging", 42), ("staging", 42)]),
+    ],
+)
+def test_live_snapshot_preserves_layout_rows(app, owner, layout, expected):
+    staging = TrackedChange(42, "staging", comments=["#b"], project="z")
+    app.changes.append(staging)
+    app.changes.append(TrackedChange(42, "prod", comments=["#a"], project="a"))
+    app.changes.append(TrackedChange(43, "staging", comments=["#hide"]))
+    app.changes.append(staging)
+    app.config.layout = layout
+    app.config.hide_tags = ["#hide"]
+
+    app.needs_visual_update = True
+    app.visual_update_if_needed(MagicMock())
+
+    for row, identity in enumerate(expected, 1):
+        assert _identity(lookup_row(owner.changes_path, row)) == identity
+        change = app.changes.at(row - 1)
+        assert (change.instance, change.number) == identity
+    with pytest.raises(LiveBoardError, match="not assigned"):
+        lookup_row(owner.changes_path, len(expected) + 1)
+
+
+def test_live_snapshot_unavailable_during_editor(app, owner, monkeypatch):
+    app.changes.append(TrackedChange(42, "prod"))
+    app.needs_visual_update = True
+    live = MagicMock()
+    app.visual_update_if_needed(live)
+
+    def editor(target):
+        with pytest.raises(LiveBoardError, match="not displayed"):
+            lookup_row(owner.changes_path, 1)
+
+    monkeypatch.setattr(app, "_run_editor", editor)
+    monkeypatch.setattr(app, "reload_config", lambda **kwargs: False)
+    app.pending_editor = "changes"
+    app._check_pending_editor(live)
+    app.visual_update_if_needed(live)
+    assert _identity(lookup_row(owner.changes_path, 1)) == ("prod", 42)
+
+
+def test_live_snapshot_initial_paint_and_shutdown(app, owner, monkeypatch):
+    app.changes.append(TrackedChange(42, "prod"))
+
+    def check_hidden(*args):
+        with pytest.raises(LiveBoardError, match="not displayed"):
+            lookup_row(owner.changes_path, 1)
+
+    def check_visible():
+        assert _identity(lookup_row(owner.changes_path, 1)) == ("prod", 42)
+        app.running = False
+
+    live = MagicMock()
+    live.__enter__.side_effect = lambda: (check_hidden(), live)[1]
+    live.__exit__.side_effect = check_hidden
+    monkeypatch.setattr(app_module, "Live", lambda *args, **kwargs: live)
+    monkeypatch.setattr(app_module, "Thread", MagicMock())
+    monkeypatch.setattr(app, "_check_pending_input", check_visible)
+    app.run()
+
+
+def test_duplicate_tui_fails_before_clear_cache(config, config_path, live_runtime, monkeypatch, capsys):
+    cache_contents = config.cache_path.read_bytes()
+    monkeypatch.setattr(sys, "argv", ["gcd", "--config", str(config_path), "--clear-cache"])
+    monkeypatch.setattr(app_module, "NoEcho", lambda: pytest.fail("entered terminal with a duplicate TUI"))
+    with LiveBoard(config.changes_path), pytest.raises(SystemExit) as exc:
+        app_module.main()
+    assert exc.value.code == 1
+    assert "already running" in capsys.readouterr().err
+    assert config.cache_path.read_bytes() == cache_contents
 
 
 def test_visual_update_is_noop_when_nothing_changed(app):
