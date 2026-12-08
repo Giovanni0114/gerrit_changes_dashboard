@@ -1,3 +1,12 @@
+## Select dashboard changes by tag
+
+Type a single `#tag` in an empty TUI index prompt. Tab cycles through prefix
+matches, and Enter highlights the exact matches before the action is applied.
+
+Full spec in `spec/features/032-tag-index-selection/spec.md`.
+
+---
+
 ## Look up a live TUI row from the CLI
 
 Run `gcd board '#12'` to show the change assigned to row 12 by the running
