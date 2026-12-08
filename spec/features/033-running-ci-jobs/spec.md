@@ -13,3 +13,13 @@ including for unconfigured instances, disabled or deleted rows, and failed
 queries. The dashboard uses the patchset from its normal Gerrit refresh and
 cache. Do not persist counts or log MongoDB credentials. Gerrit refresh and
 rendering continue if MongoDB is unavailable.
+
+`gcd board` displays a compact `CI` column with the same count and formatting.
+It reads the latest live TUI snapshot and uses a count only when the instance,
+change number, and current patchset match. `gcd board '#N'` displays the full
+count in Change details, using the selected TUI row's snapshot. Both JSON
+forms expose `ci_running_jobs` as an integer or `null` when unavailable.
+
+`gcd board --reload` uses the refreshed Gerrit patchsets to query configured
+CI sources directly, even without a TUI. Other board invocations do not query
+MongoDB. Unavailable CI data does not change the board command's exit status.

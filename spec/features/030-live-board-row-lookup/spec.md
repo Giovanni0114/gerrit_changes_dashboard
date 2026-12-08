@@ -14,8 +14,8 @@ hidden rows or the same change assigned to more than one row. A numbered row
 still counts if it is outside the visible terminal area.
 
 Show the selected change as a detail view with its TUI index, change identity,
-metadata, tracked comments, and current patch-set approvals from the snapshot.
-`--json` still emits a one-element array in the existing format. No Gerrit
+metadata, tracked comments, current patch-set approvals, and running CI job
+count from the snapshot. `--json` emits a one-element array of board records. No Gerrit
 request is made. Missing Gerrit metadata does not invalidate an assigned row.
 `--reload` is a usage error with `#N`.
 
@@ -27,8 +27,8 @@ Board tables show `Index` and `Instance` columns. The full table lists tracked
 changes in ascending live TUI index order, then unassigned changes in tracking
 order. A change assigned multiple indices appears once, sorted by its first
 index and displaying all its indices. Unassigned changes show `—`; if the TUI
-snapshot is unavailable, all changes are unassigned. JSON output keeps its
-existing order and schema.
+snapshot is unavailable, all changes are unassigned. JSON preserves tracking
+order and exposes `ci_running_jobs` (see the [CI spec](../033-running-ci-jobs/spec.md)).
 
 ## Ownership and data flow
 
