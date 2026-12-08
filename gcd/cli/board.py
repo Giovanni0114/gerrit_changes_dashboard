@@ -8,6 +8,7 @@ from rich.console import Console
 from gcd.cli import board_comments
 from gcd.cli.board_selector import SELECTOR_HELP, ChangeSelector, parse_selector, resolve_instance
 from gcd.cli.query import render_table
+from gcd.core.board_record import board_record
 from gcd.core.cache import SshCache
 from gcd.core.changes import Changes
 from gcd.core.config import AppConfig
@@ -73,29 +74,6 @@ def _add(config: AppConfig, selectors: list[ChangeSelector], comm: GerritCommuni
     return 0
 
 
-def _record(ch: TrackedChange, error: str | None = None) -> dict:
-    result = {
-        "number": ch.number,
-        "instance": ch.instance,
-        "project": ch.project,
-        "subject": ch.subject,
-        "owner": ch.owner,
-        "url": ch.url,
-        "current_revision": ch.current_revision,
-        "current_patchset_number": ch.current_patchset_number,
-        "submitted": ch.submitted,
-        "abandoned": ch.abandoned,
-        "is_wip": ch.is_wip,
-        "comments": ch.comments,
-        "approvals": [
-            {"label": approval.label, "value": approval.value, "by": approval.by} for approval in ch.approvals
-        ],
-    }
-    if error is not None:
-        result["error"] = error
-    return result
-
-
 def _render(console: Console, records: list[dict]) -> None:
     grouped: dict[str, list[dict]] = {}
     for record in records:
@@ -152,7 +130,7 @@ def _reload(
     for index, ch in enumerate(changes):
         instance = config.get_instance_by_name(ch.instance)
         if instance is None:
-            records[index] = _record(ch, f'unknown instance "{ch.instance}"')
+            records[index] = board_record(ch, f'unknown instance "{ch.instance}"')
         else:
             query_items.append((index, instance, ch))
 
@@ -166,14 +144,14 @@ def _reload(
                 try:
                     data = future.result()
                 except Exception as ex:
-                    records[index] = _record(ch, str(ex))
+                    records[index] = board_record(ch, str(ex))
                     continue
                 if "error" in data:
-                    records[index] = _record(ch, str(data["error"]))
+                    records[index] = board_record(ch, str(data["error"]))
                     continue
                 _apply_query_result(ch, data)
                 refreshed.append(ch)
-                records[index] = _record(ch)
+                records[index] = board_record(ch)
 
     if refreshed:
         latest_cache = SshCache(config.cache_path)
@@ -213,7 +191,7 @@ def run(
         cached = cache.has(ch)
         cache.hydrate(ch)
         error = None if cached else "no cached data; run board --reload"
-        records.append(_record(ch, error))
+        records.append(board_record(ch, error))
 
     if args.reload:
         records = _reload(config, changes, comm)

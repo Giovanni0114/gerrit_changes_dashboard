@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import inspect
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock
 
 import pytest
 
+from gcd.core import live_board
 from gcd.core.changes import Changes
 from gcd.core.config import AppConfig
 from gcd.core.models import AppContext
@@ -128,6 +131,15 @@ def config_path(tmp_path):
 @pytest.fixture
 def config(config_path):
     return AppConfig(config_path)
+
+
+@pytest.fixture
+def live_runtime(monkeypatch):
+    # AF_UNIX paths are short. Use a unique directory immediately below /tmp.
+    with TemporaryDirectory(prefix="gcd-test-", dir="/tmp") as directory:
+        path = Path(directory)
+        monkeypatch.setattr(live_board, "_runtime_dir", lambda: path)
+        yield path
 
 
 @pytest.fixture

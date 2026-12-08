@@ -1,8 +1,10 @@
+import json
 import shlex
 import subprocess
 import time
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Thread, current_thread, main_thread
@@ -12,10 +14,12 @@ from rich.console import Console, Group
 from rich.live import Live
 from rich.table import Table
 
+from gcd.core.board_record import board_record
 from gcd.core.cache import SshCache
 from gcd.core.changes import Changes
 from gcd.core.config import AppConfig, Layout
 from gcd.core.gerrit import GerritCommunication
+from gcd.core.live_board import LiveBoard, LiveBoardError
 from gcd.core.logs import app_logger
 from gcd.core.models import ApprovalEntry, ChangeIdentifier, CommentQueryResult, GerritInstance, Index, TrackedChange
 from gcd.core.plugin_manager import PluginManager
@@ -106,9 +110,9 @@ class App:
     # UI render tick, to keep idle CPU low (see reload_config).
     CONFIG_POLL_INTERVAL_SEC: float = 5.0
 
-    def __init__(self, config: AppConfig) -> None:
+    def __init__(self, config: AppConfig, *, live_board: LiveBoard | None = None) -> None:
         self.config = config
-        self.changes = Changes(self.config.changes_path)
+        self.changes = Changes(live_board.changes_path if live_board is not None else config.changes_path)
         self.cache = SshCache(self.config.cache_path)
         self.gerrit_comm = GerritCommunication(on_request_start=self._on_ssh_request_start)
         self.plugin_manager = PluginManager(self)
@@ -130,6 +134,8 @@ class App:
         self._last_console_size = _console.size
         self._last_ssh_busy = False
         self._live: Live | None = None
+        self._live_board = live_board
+        self._pending_live_rows: tuple[bytes, ...] | None = None
 
         self._sync_cache_with_changes()
 
@@ -494,15 +500,18 @@ class App:
     # --- Display methods ---
 
     def make_tables(self) -> tuple[list[Table], list[ChangeIdentifier]]:
+        tables, rows = self._make_tables_with_rows()
+        return tables, [ch.id for ch in rows]
+
+    def _make_tables_with_rows(self) -> tuple[list[Table], list[TrackedChange]]:
         tables = []
-        map = []
+        rows = []
 
         match self.config.layout:
             case Layout.DEFAULT:
-                tables.append(
-                    build_table(self.changes.get_all(), self.input.selected_rows(), cursor_row=self.input.cursor)
-                )
-                map.extend([ch.id for ch in self.changes.get_all()])
+                changes = self.changes.get_all()
+                tables.append(build_table(changes, self.input.selected_rows(), cursor_row=self.input.cursor))
+                rows.extend(changes)
 
             case Layout.INSTANCES:
                 index_global = 1
@@ -521,7 +530,7 @@ class App:
                         )
 
                         index_global += len(changes)
-                        map.extend([ch.id for ch in changes])
+                        rows.extend(changes)
 
             case Layout.TAGS:
                 tags = self.changes.get_all_per_tag()
@@ -542,7 +551,7 @@ class App:
                         )
                     )
                     index_global += len(changes)
-                    map.extend([ch.id for ch in changes])
+                    rows.extend(changes)
 
             case Layout.PROJECTS:
                 per_projects = self.changes.get_all_per_project()
@@ -564,15 +573,15 @@ class App:
                     )
 
                     index_global += len(changes)
-                    map.extend([ch.id for ch in changes])
+                    rows.extend(changes)
 
-        return tables, map
+        return tables, rows
 
     def build(self, prompt_msg: str = "") -> Group:
         """Build the display layout (header, optional prompt, table with hints in caption)."""
         header = build_header()
 
-        tables, map = self.make_tables()
+        tables, rows = self._make_tables_with_rows()
 
         footer = build_footer(
             self.config,
@@ -582,15 +591,25 @@ class App:
             busy=self.gerrit_comm.ssh_busy,
         )
 
-        self.changes.set_map(map)
+        self.changes.set_map([ch.id for ch in rows])
+        if self._live_board is not None:
+            self._pending_live_rows = tuple(json.dumps(board_record(ch)).encode() for ch in rows)
 
         return build_layout(header, tables, footer, prompt=prompt_msg, show_header=self.config.show_header or False)
 
     def visual_update_if_needed(self, live: Live) -> None:
         if self.needs_visual_update:
-            # auto_refresh is disabled on the Live, so force the paint ourselves.
-            live.update(self.build(self.input.prompt()), refresh=True)
+            self._paint(live)
             self.needs_visual_update = False
+
+    def _paint(self, live: Live) -> None:
+        # auto_refresh is disabled on the Live, so force the paint ourselves.
+        live.update(self.build(self.input.prompt()), refresh=True)
+        self._publish_live_rows()
+
+    def _publish_live_rows(self) -> None:
+        if self._live_board is not None:
+            self._live_board.publish(self._pending_live_rows)
 
     def _check_terminal_resize(self) -> None:
         """Flag a repaint on terminal resize.
@@ -619,7 +638,7 @@ class App:
         """
         if self._live is None or current_thread() is not main_thread():
             return
-        self._live.update(self.build(self.input.prompt()), refresh=True)
+        self._paint(self._live)
 
     # --- AppContext interface (called by InputHandler) ---
 
@@ -944,12 +963,13 @@ class App:
         reader_thread.start()
 
         try:
-            with Live(
-                self.build(self.input.prompt()),
-                console=_console,
-                auto_refresh=False,
-                screen=True,
-            ) as live:
+            with (
+                Live(self.build(self.input.prompt()), console=_console, auto_refresh=False, screen=True) as live,
+                ExitStack() as display,
+            ):
+                if self._live_board is not None:
+                    display.callback(self._live_board.publish, None)
+                self._publish_live_rows()
                 self._live = live
                 while self.running:
                     time.sleep(self.config.ui_refresh_interval_sec)
@@ -1004,6 +1024,8 @@ class App:
             target = self.pending_editor
             self.pending_editor = None
 
+            if self._live_board is not None:
+                self._live_board.publish(None)
             live.stop()
             try:
                 self._run_editor(target)
@@ -1097,10 +1119,15 @@ def main() -> None:
     if args.command == "board":
         sys.exit(board.run(config, args))
 
-    if args.clear_cache:
-        config.cache_path.unlink(missing_ok=True)
-        _log.info("cleared cache=%s", config.cache_path)
+    try:
+        with LiveBoard(config.changes_path) as live_board:
+            if args.clear_cache:
+                config.cache_path.unlink(missing_ok=True)
+                _log.info("cleared cache=%s", config.cache_path)
 
-    with NoEcho():
-        app = App(config)
-        app.run()
+            with NoEcho():
+                app = App(config, live_board=live_board)
+                app.run()
+    except LiveBoardError as exc:
+        print(f"gcd: {exc}", file=sys.stderr)
+        sys.exit(1)
