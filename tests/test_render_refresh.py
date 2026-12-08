@@ -8,9 +8,12 @@ notice terminal resizes itself since the thread no longer covers them.
 from __future__ import annotations
 
 import sys
+from io import StringIO
 from unittest.mock import MagicMock, call
 
 import pytest
+from rich.console import Console
+from rich.live import Live
 
 import gcd.tui.app as app_module
 from gcd.core.config import Layout
@@ -40,11 +43,18 @@ def _identity(record: dict) -> tuple[str, int]:
     return record["instance"], record["number"]
 
 
+def _terminal_live() -> MagicMock:
+    live = MagicMock()
+    live.console.is_terminal = True
+    live.console.is_dumb_terminal = False
+    return live
+
+
 def test_live_snapshot_follows_completed_paint(app, owner):
     change = TrackedChange(42, "staging", comments=["before"])
     app.changes.append(change)
     app.changes.append(TrackedChange(42, "prod"))
-    live = MagicMock()
+    live = _terminal_live()
     app.config.layout = Layout.DEFAULT
     app.needs_visual_update = True
     app.visual_update_if_needed(live)
@@ -61,6 +71,35 @@ def test_live_snapshot_follows_completed_paint(app, owner):
     app.visual_update_if_needed(live)
     assert _identity(lookup_row(owner.changes_path, 1)) == ("prod", 42)
     assert lookup_row(owner.changes_path, 2)["comments"] == ["before", "after"]
+
+
+def test_live_snapshot_uses_same_row_data_as_paint(app, owner, monkeypatch):
+    change = TrackedChange(42, "prod", project="old", subject="before refresh")
+    app.changes.append(change)
+    build_table = app_module.build_table
+
+    def paint_then_refresh(*args, **kwargs):
+        table = build_table(*args, **kwargs)
+        change.project = "new"
+        change.subject = "after refresh"
+        return table
+
+    monkeypatch.setattr(app_module, "build_table", paint_then_refresh)
+    app.needs_visual_update = True
+    app.visual_update_if_needed(_terminal_live())
+
+    record = lookup_row(owner.changes_path, 1)
+    assert (record["project"], record["subject"]) == ("old", "before refresh")
+
+
+def test_live_snapshot_requires_a_terminal_display(app, owner):
+    app.changes.append(TrackedChange(42, "prod"))
+    console = Console(file=StringIO(), force_terminal=False)
+    with Live(console=console, screen=True, auto_refresh=False) as live:
+        app.needs_visual_update = True
+        app.visual_update_if_needed(live)
+        with pytest.raises(LiveBoardError, match="not displayed"):
+            lookup_row(owner.changes_path, 1)
 
 
 @pytest.mark.parametrize(
@@ -82,7 +121,7 @@ def test_live_snapshot_preserves_layout_rows(app, owner, layout, expected):
     app.config.hide_tags = ["#hide"]
 
     app.needs_visual_update = True
-    app.visual_update_if_needed(MagicMock())
+    app.visual_update_if_needed(_terminal_live())
 
     for row, identity in enumerate(expected, 1):
         assert _identity(lookup_row(owner.changes_path, row)) == identity
@@ -95,7 +134,7 @@ def test_live_snapshot_preserves_layout_rows(app, owner, layout, expected):
 def test_live_snapshot_unavailable_during_editor(app, owner, monkeypatch):
     app.changes.append(TrackedChange(42, "prod"))
     app.needs_visual_update = True
-    live = MagicMock()
+    live = _terminal_live()
     app.visual_update_if_needed(live)
 
     def editor(target):
@@ -121,7 +160,7 @@ def test_live_snapshot_initial_paint_and_shutdown(app, owner, monkeypatch):
         assert _identity(lookup_row(owner.changes_path, 1)) == ("prod", 42)
         app.running = False
 
-    live = MagicMock()
+    live = _terminal_live()
     live.__enter__.side_effect = lambda: (check_hidden(), live)[1]
     live.__exit__.side_effect = check_hidden
     monkeypatch.setattr(app_module, "Live", lambda *args, **kwargs: live)

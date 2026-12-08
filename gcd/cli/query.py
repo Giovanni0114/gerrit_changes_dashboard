@@ -103,23 +103,28 @@ def _truncate_project(path: str, width: int = PROJECT_WIDTH) -> str:
     return "..." + last[len(last) - tail_len :]
 
 
-def render_table(console: Console, instance_name: str, changes: list[dict]) -> None:
+def render_table(console: Console, instance_name: str, changes: list[dict], *, include_comments: bool = False) -> None:
     table = Table(title=instance_name, title_style="bold white reverse", expand=True)
     table.add_column("Number", style="magenta", no_wrap=True)
     table.add_column("Project", max_width=PROJECT_WIDTH, no_wrap=True)
     table.add_column("Subject", ratio=1)
     table.add_column("Owner", no_wrap=True, max_width=25)
+    if include_comments:
+        table.add_column("Comments")
 
     for change in changes:
         number = str(change.get("number", "?"))
         url = change.get("url")
         number_cell = Text(number, style=f"link {url}") if url else Text(number)
-        table.add_row(
+        cells = [
             number_cell,
             _truncate_project(change.get("project", "")),
             Text(change.get("subject", "")),
             _owner_name(change),
-        )
+        ]
+        if include_comments:
+            cells.append(Text("\n".join(change.get("comments", []))))
+        table.add_row(*cells)
 
     console.print(table)
 

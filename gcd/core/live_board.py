@@ -19,19 +19,45 @@ class LiveBoardError(RuntimeError):
     pass
 
 
+def _system_runtime_dir() -> Path:
+    return Path(f"/run/user/{os.getuid()}")
+
+
+def _is_private_directory(directory: Path) -> bool:
+    info = directory.lstat()
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700
+
+
 def _runtime_dir() -> Path:
     # Use a host-local path shared by all shells for this UID, regardless of XDG settings.
-    uid = os.getuid()
-    directory = Path(f"/tmp/gcd-{uid}")
-    directory.mkdir(mode=0o700, exist_ok=True)
-    info = directory.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700:
-        raise LiveBoardError(f"Live TUI runtime directory is not private: {directory}")
-    return directory
+    system_runtime = _system_runtime_dir()
+    try:
+        if _is_private_directory(system_runtime):
+            directory = system_runtime / "gcd"
+            directory.mkdir(mode=0o700, exist_ok=True)
+            if _is_private_directory(directory):
+                return directory
+    except FileNotFoundError:
+        pass
+
+    directory = Path(f"/tmp/gcd-{os.getuid()}")
+    try:
+        directory.mkdir(mode=0o700, exist_ok=True)
+        if _is_private_directory(directory):
+            return directory
+    except FileExistsError:
+        pass
+
+    # Avoid a name collision in shared /tmp even when /run/user is unavailable.
+    directory = Path.home() / ".cache" / "gcd" / "run"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if _is_private_directory(directory):
+        return directory
+    raise LiveBoardError(f"Live TUI runtime directory is not private: {directory}")
 
 
 def _endpoint_paths(changes_path: Path) -> tuple[Path, Path]:
-    key = sha256(os.fsencode(changes_path)).hexdigest()
+    key = sha256(os.fsencode(socket.gethostname()) + b"\0" + os.fsencode(changes_path)).hexdigest()[:40]
     directory = _runtime_dir()
     return directory / f"{key}.sock", directory / f"{key}.lock"
 
