@@ -218,6 +218,9 @@ class AppConfig:
             enabled_plugins = frozenset(ins.get("plugins_enabled", []) + default_plugins)
 
             http = _parse_http_config(name, ins)
+            ci_mongodb_uri = ins.get("ci_mongodb_uri", "")
+            if not isinstance(ci_mongodb_uri, str):
+                raise ValueError(f"Gerrit instance '{name}' has invalid 'ci_mongodb_uri': expected a string")
             self.instances.append(
                 GerritInstance(
                     name=name,
@@ -226,6 +229,7 @@ class AppConfig:
                     email=email,
                     enabled_plugins=enabled_plugins,
                     http=http,
+                    ci_mongodb_uri=ci_mongodb_uri.strip() or None,
                 )
             )
 
@@ -325,6 +329,7 @@ def generate_example_config(path: Path) -> None:
         '# http_password = "secret-or-http-token"  # plaintext; protect this file',
         "# http_timeout = 10",
         "# http_verify_tls = true",
+        '# ci_mongodb_uri = "mongodb://reports.example.com"  # optional running-job count',
     ]
 
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -2,6 +2,7 @@
 name = "gerrit-approvals-dashboard"
 version = "0.1.0"
 dependencies = [
+    "pymongo>=4.2",
     "rich",
     "requests",
 ]

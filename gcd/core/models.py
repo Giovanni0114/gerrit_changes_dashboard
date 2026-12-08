@@ -42,6 +42,7 @@ class GerritInstance:
     email: str | None
     enabled_plugins: frozenset[str] = field(default_factory=frozenset)
     http: GerritHttpConfig | None = None
+    ci_mongodb_uri: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if self.email is None:
