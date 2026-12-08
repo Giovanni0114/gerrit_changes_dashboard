@@ -46,6 +46,21 @@ Or specify a custom config file:
 gcd --config /path/to/custom/config.toml
 ```
 
+### Running CI jobs
+
+Add a MongoDB URI to the Gerrit instance that owns the CI reports:
+
+```toml
+[instance.artinfo]
+# Add this to your existing instance settings:
+ci_mongodb_uri = "mongodb://reports.example.com"
+```
+
+The rightmost **CI** column counts `RUNNING` jobs for the current Gerrit
+patchset. It shows `0` when no jobs are running, `…` for 100 or more, and a
+blank cell when the count is unavailable. If no instance has a URI, the column
+is hidden.
+
 ### File locations
 
 Files follow the XDG base directory spec (`$XDG_*_HOME` is honoured):

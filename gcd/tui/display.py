@@ -135,6 +135,7 @@ def build_table(
     cursor_row: int | None = None,
     *,
     selected_changes: frozenset[ChangeIdentifier] = frozenset(),
+    ci_counts: dict[ChangeIdentifier, int] | None = None,
 ) -> Table:
     table = Table(
         expand=True,
@@ -153,6 +154,8 @@ def build_table(
     table.add_column("Subject", max_width=50, no_wrap=True, width=50)
     table.add_column("Comments", no_wrap=False, ratio=40)
     table.add_column("Approvals", no_wrap=False, ratio=35)
+    if ci_counts is not None:
+        table.add_column("CI", justify="right", no_wrap=True, width=2)
 
     selected = selected_rows or frozenset()
     for idx, ch in enumerate(changes, index_start_at):
@@ -243,11 +246,12 @@ def build_table(
             ]
         )
 
-        table.add_row(
-            *elements,
-            approvals_text,
-            style=styles["row"],
-        )
+        elements.append(approvals_text)
+        if ci_counts is not None:
+            count = ci_counts.get(ch.id)
+            ci_text = "" if count is None else str(count)
+            elements.append(Text("…" if len(ci_text) > 2 else ci_text))
+        table.add_row(*elements, style=styles["row"])
 
     return table
 

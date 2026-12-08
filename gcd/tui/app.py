@@ -19,6 +19,7 @@ from rich.table import Table
 from gcd.core.board_record import board_record
 from gcd.core.cache import SshCache
 from gcd.core.changes import Changes
+from gcd.core.ci_jobs import running_job_counts
 from gcd.core.config import AppConfig, Layout
 from gcd.core.gerrit import GerritCommunication
 from gcd.core.live_board import LiveBoard, LiveBoardError
@@ -86,7 +87,11 @@ def _store_result(
 
         patch_set = data.get("currentPatchSet", {})
         ch.current_revision = patch_set.get("revision")
-        ch.current_patchset_number = patch_set.get("number")
+        patchset_number = patch_set.get("number")
+        try:
+            ch.current_patchset_number = int(patchset_number) if patchset_number is not None else None
+        except (TypeError, ValueError):
+            ch.current_patchset_number = None
         old_approvals = ch.approvals
         approvals = [
             ApprovalEntry(a.get("type", "?"), a.get("value", ""), a.get("by", {}).get("name", ""))
@@ -137,6 +142,7 @@ class App:
         self.refresh_done.set()
         self.refresh_pending: bool = False
         self._refresh_lock = Lock()
+        self._ci_counts: dict[tuple[GerritInstance, int, int], int] = {}
         self.seconds_since_refresh: float = 0.0
         self.seconds_since_config_poll: float = 0.0
         self.pending_editor: EditorTarget | None = None
@@ -522,13 +528,25 @@ class App:
                 (title, [replace(ch, comments=ch.comments.copy()) for ch in changes])
                 for title, changes in self._table_sections()
             ]
+            ci_counts = self._ci_counts
 
+        ci_instances = {instance.name: instance for instance in self.config.instances if instance.ci_mongodb_uri}
         selected_rows = self.input.selected_rows()
         selected_changes = self.input.selected_change_ids()
         cursor_row = self.input.cursor
         tables = []
         rows = []
         for title, changes in sections:
+            section_counts = None
+            if ci_instances:
+                section_counts = {
+                    ch.id: count
+                    for ch in changes
+                    if not (ch.error or ch.disabled or ch.deleted)
+                    and (instance := ci_instances.get(ch.instance)) is not None
+                    and (patchset := ch.current_patchset_number) is not None
+                    and (count := ci_counts.get((instance, ch.number, patchset))) is not None
+                }
             tables.append(
                 build_table(
                     changes,
@@ -537,6 +555,7 @@ class App:
                     index_start_at=len(rows) + 1,
                     cursor_row=cursor_row,
                     selected_changes=selected_changes,
+                    ci_counts=section_counts,
                 )
             )
             rows.extend(changes)
@@ -887,20 +906,45 @@ class App:
             if k is not None:
                 self.key_queue.put(k)
 
-    def _bg_refresh(self) -> None:
-        """Background thread: run SSH queries then signal completion."""
+    def _refresh_ci_counts(self) -> None:
+        instances = [instance for instance in self.config.instances if instance.ci_mongodb_uri]
+        if not instances:
+            with self._refresh_lock:
+                self._ci_counts = {}
+            return
+        with self._refresh_lock:
+            patchsets: dict[str, dict[int, int]] = {instance.name: {} for instance in instances}
+            for ch in self.changes.get_all():
+                if ch.instance not in patchsets or ch.error or ch.disabled or ch.deleted:
+                    continue
+                if ch.current_patchset_number is not None:
+                    patchsets[ch.instance][ch.number] = ch.current_patchset_number
+
+        counts = {}
+        for instance in instances:
+            current = patchsets[instance.name]
+            for number, count in running_job_counts(instance, current).items():
+                counts[instance, number, current[number]] = count
+
+        with self._refresh_lock:
+            self._ci_counts = counts
+
+    def _bg_refresh(self, *, refresh_gerrit: bool = True) -> None:
+        """Refresh Gerrit and CI in the background, then signal completion."""
         try:
-            self.query_active_changes()
+            if refresh_gerrit:
+                self.query_active_changes()
+            self._refresh_ci_counts()
         finally:
             self.refresh_done.set()
 
-    def _start_refresh(self) -> None:
-        """Kick off a background SSH refresh if one isn't running."""
+    def _start_refresh(self, *, refresh_gerrit: bool = True) -> None:
+        """Kick off a background refresh if one isn't running."""
         if self.refresh_done.is_set():
             self.refresh_done.clear()
             self.refresh_pending = True
             self.seconds_since_refresh = 0.0
-            Thread(target=self._bg_refresh, daemon=True).start()
+            Thread(target=self._bg_refresh, kwargs={"refresh_gerrit": refresh_gerrit}, daemon=True).start()
 
     # --- Config methods ---
 
@@ -950,6 +994,8 @@ class App:
         self.plugin_manager.init()
         self.query_active_changes()
         self.query_disabled_once()
+        if any(instance.ci_mongodb_uri for instance in self.config.instances):
+            self._start_refresh(refresh_gerrit=False)
 
         reader_thread = Thread(target=self._key_reader, daemon=True)
         reader_thread.start()
