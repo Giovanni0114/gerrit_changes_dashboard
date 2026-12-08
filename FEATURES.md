@@ -16,6 +16,16 @@ Full spec in `spec/features/029-board-instances/spec.md`.
 
 ---
 
+## Shared daemon for the dashboard and CLI
+
+One local daemon watches and manages changes across configured Gerrit instances,
+owns Gerrit connections and plugins, and serves the same numbered board view to
+the TUI and CLI. Non-interactive commands support machine-readable output.
+
+Full spec in `spec/features/031-shared-daemon/spec.md`.
+
+---
+
 ## Add tracked changes from the CLI
 
 Run `gcd board add <change> [<change> ...]` to add Gerrit changes to the
