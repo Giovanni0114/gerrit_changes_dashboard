@@ -17,8 +17,14 @@ Show one change using the existing board table or a one-element array in the
 existing `board --json` format. Use the information available to the TUI for that
 row, including tracked comments, with no Gerrit request. Missing Gerrit metadata
 does not make an assigned row invalid: return its identity and the available
-fields. `--reload` is a usage error with `#N`. The ordinary board listing and
-existing subcommands keep their current syntax and behavior.
+fields. `--reload` is a usage error with `#N`.
+
+Board tables show `Index` and `Instance` columns. The full table lists tracked
+changes in ascending live TUI index order, then unassigned changes in tracking
+order. A change assigned multiple indices appears once, sorted by its first
+index and displaying all its indices. Unassigned changes show `—`; if the TUI
+snapshot is unavailable, all changes are unassigned. `gcd board '#N'` displays
+the selected index. JSON output keeps its existing order and schema.
 
 ## Ownership and data flow
 
@@ -32,10 +38,9 @@ existing subcommands keep their current syntax and behavior.
   diagnostic. The OS releases the lock when the owning process exits. A new
   owner can replace a stale socket left by a crashed process.
 - The TUI owns a read-only Unix-domain socket in a private per-user local
-  runtime directory. The CLI sends one row number and receives one board
-  record or an error. The CLI does not find the change by rereading the
-  tracking file, sorting cached data, or interpreting the index as a Gerrit
-  number.
+  runtime directory. For `#N` the CLI receives one board record or an error;
+  for the full table it reads the assignments from a single snapshot. The CLI
+  does not derive TUI indices from the tracking file or cached data.
 - Capture the ordered row records from the same rows used to build the paint.
   Publish them together, after the paint, as a snapshot the socket handler can
   read safely even while the TUI is busy. A concurrent lookup gets a complete

@@ -12,4 +12,6 @@
 | Query before the first paint, during an external editor session, or after shutdown | Fail with a diagnostic and no stdout; lookups resume after the dashboard returns. |
 | Kill the TUI and restart it | Lookups fail while it is gone; a new TUI can take ownership and answer again. |
 | Query a missing row, malformed selector, or unresponsive endpoint | Fail promptly with no stdout and no fallback. |
-| Existing board commands and flags | Preserve existing behavior; `#N --reload` reports a usage error. |
+| List a board with assigned, repeated and unassigned rows across instances | The table lists assigned changes by first index, displays all indices per change, and lists unassigned changes last in tracking order. |
+| List a board without a live TUI | The table keeps tracking order with `—` for each index. |
+| Existing board subcommands and JSON | Preserve existing behavior; `#N --reload` reports a usage error. |
