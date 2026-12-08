@@ -1,3 +1,12 @@
+## Show running CI jobs on the dashboard
+
+Configure `ci_mongodb_uri` for a Gerrit instance to show a far-right `CI`
+column with the number of running jobs on each change's current patchset.
+
+Full spec in `spec/features/033-running-ci-jobs/spec.md`.
+
+---
+
 ## Select dashboard changes by tag
 
 Type a single `#tag` in an empty TUI index prompt. Tab cycles through prefix
