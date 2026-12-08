@@ -15,7 +15,7 @@ description: Use when the user asks about their Gerrit changes, reviews, approva
 
 | Need | Command |
 |---|---|
-| "Show my dashboard / board" | `gcd board --reload --json` joined with `changes.json` on (number, instance). Tell the user the TUI itself wasn't opened |
+| "Show my dashboard / board" | `gcd board --reload --json` includes dashboard comments, tags, and fresh votes. Join with `changes.json` on (number, instance) if you need TUI flags. Tell the user the TUI itself wasn't opened |
 | Live search | `gcd query --instance NAME [filters] --json` |
 | All instances | `gcd query --all-instances [filters] --json` |
 | Tracked changes, fresh | `gcd board --reload --json` |
@@ -43,8 +43,8 @@ Filters combine with AND. Duration units: `s m h d w mon y`.
 
 - **`board --reload` is fresh.** It queries Gerrit for every tracked change and updates their cache entries (it never drops any). Don't re-check it with `query`.
 - **The exit code is 1 if any change or instance failed.** In JSON mode, failed items carry an `"error"` key; other results are still valid.
-- **Board JSON record:** `number, instance, project, subject, owner, url, current_revision, current_patchset_number, submitted, abandoned, is_wip, approvals[{label, value, by}]`. "Submitted" means merged, and open means neither submitted nor abandoned. Votes are strings such as `"2"` and `"-1"`.
-- **Board JSON leaves out TUI flags** (`disabled`, `waiting`, `deleted`, `comments`/tags). Read them from `changes.json` when they matter. Absent flags mean false. "Active" means not `disabled` and not `deleted`.
+- **Board JSON record:** `number, instance, project, subject, owner, url, current_revision, current_patchset_number, submitted, abandoned, is_wip, comments, approvals[{label, value, by}]`. `comments` is a list of saved dashboard strings, including `#tags`, in board order. `approvals` contains current patch-set votes, cached unless `--reload` is used. Vote values are strings such as `"2"` and `"-1"`. "Submitted" means merged, and open means neither submitted nor abandoned.
+- **Board JSON leaves out TUI flags** (`disabled`, `waiting`, `deleted`). Read them from `changes.json` when they matter. Absent flags mean false. "Active" means not `disabled` and not `deleted`.
 - **Query JSON** is a flat array of raw Gerrit `query --format=json` change objects (the stats row is stripped) plus an `instance` key. It includes `number`, `lastUpdated` (epoch), `status`, `url`, `owner` and `currentPatchSet.approvals[{type, value, by}]`.
 - **"Submittable" means Gerrit's `is:submittable`, so trust `--submittable`.** gcd can't show *why* a change isn't submittable. Say so, and point the user to the change URL.
 - **Label names differ per instance.** For example, `Verified` on one server, `Verified-Zuul` plus `*-Verified` on another. Match on the label name containing `Verified`, and report which label you used.

@@ -61,8 +61,8 @@ Explicit relative paths in the config resolve against the config file's director
 
 ### CLI board
 
-Print every change currently tracked by the TUI using only local `cache.json`
-data:
+Print every change currently tracked by the TUI, using Gerrit data from the local
+cache:
 
 ```bash
 uv run gcd board
@@ -81,6 +81,11 @@ Use `--json` with either mode for normalized machine-readable output:
 uv run gcd board --json
 uv run gcd board --reload --json
 ```
+
+Each JSON record includes `comments` (saved dashboard comments and tags in board
+order, or `[]` if there are none) and `approvals` (current patch-set votes as
+`{label, value, by}` objects). By default votes come from the local cache;
+`--reload` refreshes them from Gerrit.
 
 List configured Gerrit instance names and SSH endpoints, with the default
 marked. Use `board --help` to see all board subcommands:

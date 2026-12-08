@@ -30,4 +30,8 @@ test:
 logs:
     tail -f ${XDG_STATE_HOME:-$HOME/.local/state}/gcd/log/{ssh,app,plugin}.log
 
+link-skill:
+    mkdir -p ~/.config/opencode/skills/gcd
+    ln -sfnT "{{ justfile_directory() }}/skill/gcd/SKILL.md" ~/.config/opencode/skills/gcd/SKILL.md
+
 mod? queries

@@ -86,6 +86,7 @@ def _record(ch: TrackedChange, error: str | None = None) -> dict:
         "submitted": ch.submitted,
         "abandoned": ch.abandoned,
         "is_wip": ch.is_wip,
+        "comments": ch.comments,
         "approvals": [
             {"label": approval.label, "value": approval.value, "by": approval.by} for approval in ch.approvals
         ],

@@ -210,7 +210,7 @@ def test_tables_follow_instance_first_appearance_and_row_order(config):
 
 
 def test_cached_json_uses_normalized_schema(config, capsys):
-    _track(config, {"number": 101, "instance": "prod"})
+    _track(config, {"number": 101, "instance": "prod", "comments": ["Follow up\nwith reviewer", "#release"]})
     _cache(
         config,
         TrackedChange(
@@ -238,19 +238,23 @@ def test_cached_json_uses_normalized_schema(config, capsys):
         "submitted",
         "abandoned",
         "is_wip",
+        "comments",
         "approvals",
     }
+    assert records[0]["comments"] == ["Follow up\nwith reviewer", "#release"]
     assert records[0]["approvals"] == [{"label": "Code-Review", "value": "2", "by": "Reviewer"}]
 
 
 def test_missing_cache_json_contains_identity_and_error(config, capsys):
-    _track(config, {"number": 101, "instance": "prod"})
+    _track(config, {"number": 101, "instance": "prod", "comments": ["Review after CI"]})
 
     assert run(config, _args(json_output=True), comm=FailIfCalledGerrit()) == 1
 
     record = json.loads(capsys.readouterr().out)[0]
     assert record["number"] == 101
     assert record["instance"] == "prod"
+    assert record["comments"] == ["Review after CI"]
+    assert record["approvals"] == []
     assert record["error"] == "no cached data; run board --reload"
 
 
@@ -411,9 +415,10 @@ def test_reload_saves_cache_once(config, monkeypatch):
 def test_reload_json_uses_normalized_schema_and_file_order(config, capsys):
     _track(
         config,
-        {"number": 1, "instance": "staging"},
+        {"number": 1, "instance": "staging", "comments": ["Ready for review"]},
         {"number": 2, "instance": "prod"},
     )
+    _cache(config, TrackedChange(number=1, instance="staging", approvals=[ApprovalEntry("Verified", "-1", "CI")]))
     comm = OutOfOrderGerrit(
         {
             ("staging", "1"): _gerrit_change(1, "first"),
@@ -427,6 +432,9 @@ def test_reload_json_uses_normalized_schema_and_file_order(config, capsys):
     assert [record["number"] for record in records] == [1, 2]
     assert all("rawOnly" not in record for record in records)
     assert records[0]["current_patchset_number"] == 4
+    assert records[0]["comments"] == ["Ready for review"]
+    assert records[0]["approvals"] == [{"label": "Code-Review", "value": "2", "by": "Reviewer"}]
+    assert records[1]["comments"] == []
 
 
 @pytest.mark.parametrize(
