@@ -1,6 +1,5 @@
 from gcd.core.models import AppContext, Context
-
-from .utils import parse_idx_notation
+from gcd.tui.input_handler.utils import action_index, parse_idx_notation
 
 
 def refresh(app_ctx: AppContext, ctx: Context) -> None:
@@ -40,7 +39,7 @@ def add_change(app_ctx: AppContext, ctx: Context) -> None:
 
 
 def toggle_waiting(app_ctx: AppContext, ctx: Context) -> None:
-    if (idx := parse_idx_notation(ctx["idx"])) is None:
+    if (idx := action_index(ctx)) is None:
         app_ctx.status_msg = f"[red]Invalid idx parsed from: {ctx['idx']}[/red]"
         return
 
@@ -60,7 +59,7 @@ def handle_deletion(app_ctx: AppContext, ctx: Context) -> None:
         app_ctx.delete_all_submitted()
         return
 
-    if (idx := parse_idx_notation(ctx["idx"])) is None:
+    if (idx := action_index(ctx)) is None:
         app_ctx.status_msg = f"[red]Invalid idx parsed from: {ctx['idx']}[/red]"
         return
 
@@ -68,7 +67,7 @@ def handle_deletion(app_ctx: AppContext, ctx: Context) -> None:
 
 
 def toggle_disable(app_ctx: AppContext, ctx: Context) -> None:
-    if (idx := parse_idx_notation(ctx["idx"])) is None:
+    if (idx := action_index(ctx)) is None:
         app_ctx.status_msg = f"[red]Invalid idx parsed from: {ctx['idx']}[/red]"
         return
 
@@ -76,7 +75,7 @@ def toggle_disable(app_ctx: AppContext, ctx: Context) -> None:
 
 
 def open_change(app_ctx: AppContext, ctx: Context) -> None:
-    if (idx := parse_idx_notation(ctx["idx"])) is None:
+    if (idx := action_index(ctx)) is None:
         app_ctx.status_msg = f"[red]Invalid idx parsed from: {ctx['idx']}[/red]"
         return
 
@@ -84,7 +83,7 @@ def open_change(app_ctx: AppContext, ctx: Context) -> None:
 
 
 def open_change_new_window(app_ctx: AppContext, ctx: Context) -> None:
-    if (idx := parse_idx_notation(ctx["idx"])) is None:
+    if (idx := action_index(ctx)) is None:
         app_ctx.status_msg = f"[red]Invalid idx parsed from: {ctx['idx']}[/red]"
         return
 
@@ -93,7 +92,7 @@ def open_change_new_window(app_ctx: AppContext, ctx: Context) -> None:
 
 def activate(app_ctx: AppContext, ctx: Context) -> None:
     """Invoke the on_activate plugin handler for the targeted change(s)."""
-    if (idx := parse_idx_notation(ctx["idx"])) is None:
+    if (idx := action_index(ctx)) is None:
         app_ctx.status_msg = f"[red]Invalid idx parsed from: {ctx['idx']}[/red]"
         return
 
@@ -101,7 +100,7 @@ def activate(app_ctx: AppContext, ctx: Context) -> None:
 
 
 def set_automerge(app_ctx: AppContext, ctx: Context) -> None:
-    if (idx := parse_idx_notation(ctx["idx"])) is None:
+    if (idx := action_index(ctx)) is None:
         app_ctx.status_msg = f"[red]Invalid idx parsed from: {ctx['idx']}[/red]"
         return
 
@@ -125,7 +124,7 @@ def fetch_my_changes(app_ctx: AppContext, ctx: Context) -> None:
 
 def comment_add(app_ctx: AppContext, ctx: Context) -> None:
     """Add a comment to a change."""
-    if (idx := parse_idx_notation(ctx["idx"])) is None:
+    if (idx := action_index(ctx)) is None:
         app_ctx.status_msg = f"[red]Invalid idx parsed from: {ctx['idx']}[/red]"
         return
 
@@ -134,7 +133,7 @@ def comment_add(app_ctx: AppContext, ctx: Context) -> None:
 
 def comment_replace_all(app_ctx: AppContext, ctx: Context) -> None:
     """Replace all comments with a single new comment."""
-    if (idx := parse_idx_notation(ctx["idx"])) is None:
+    if (idx := action_index(ctx)) is None:
         app_ctx.status_msg = f"[red]Invalid idx parsed from: {ctx['idx']}[/red]"
         return
 
@@ -143,7 +142,7 @@ def comment_replace_all(app_ctx: AppContext, ctx: Context) -> None:
 
 def comment_edit_last(app_ctx: AppContext, ctx: Context) -> None:
     """Edit the last comment on a change."""
-    if (idx := parse_idx_notation(ctx["idx"])) is None:
+    if (idx := action_index(ctx)) is None:
         app_ctx.status_msg = f"[red]Invalid idx parsed from: {ctx['idx']}[/red]"
         return
 
@@ -152,7 +151,7 @@ def comment_edit_last(app_ctx: AppContext, ctx: Context) -> None:
 
 def comment_delete(app_ctx: AppContext, ctx: Context) -> None:
     """Delete a comment, all comments, or all tags"""
-    if (idx := parse_idx_notation(ctx["idx"])) is None:
+    if (idx := action_index(ctx)) is None:
         app_ctx.status_msg = f"[red]Invalid idx parsed from: {ctx['idx']}[/red]"
         return
 
@@ -169,7 +168,7 @@ def comment_delete(app_ctx: AppContext, ctx: Context) -> None:
 
 def open_comment_link(app_ctx: AppContext, ctx: Context) -> None:
     """Open all URLs found in the specified comment(s)."""
-    if (idx := parse_idx_notation(ctx["idx"])) is None:
+    if (idx := action_index(ctx)) is None:
         app_ctx.status_msg = f"[red]Invalid idx parsed from: {ctx['idx']}[/red]"
         return
 
@@ -182,7 +181,7 @@ def open_comment_link(app_ctx: AppContext, ctx: Context) -> None:
 
 def open_comment_link_new_window(app_ctx: AppContext, ctx: Context) -> None:
     """Open all URLs found in the specified comment(s) in a new window."""
-    if (idx := parse_idx_notation(ctx["idx"])) is None:
+    if (idx := action_index(ctx)) is None:
         app_ctx.status_msg = f"[red]Invalid idx parsed from: {ctx['idx']}[/red]"
         return
 
@@ -198,7 +197,7 @@ def review_abandon_action(app_ctx: AppContext, ctx: Context) -> None:
         app_ctx.status_msg = "[yellow]Abandon cancelled[/yellow]"
         return
 
-    if (idx := parse_idx_notation(ctx["idx"])) is None:
+    if (idx := action_index(ctx)) is None:
         app_ctx.status_msg = f"[red]Invalid idx parsed from: {ctx['idx']}[/red]"
         return
 
@@ -206,7 +205,7 @@ def review_abandon_action(app_ctx: AppContext, ctx: Context) -> None:
 
 
 def review_rebase_action(app_ctx: AppContext, ctx: Context) -> None:
-    if (idx := parse_idx_notation(ctx["idx"])) is None:
+    if (idx := action_index(ctx)) is None:
         app_ctx.status_msg = f"[red]Invalid idx parsed from: {ctx['idx']}[/red]"
         return
 
@@ -214,7 +213,7 @@ def review_rebase_action(app_ctx: AppContext, ctx: Context) -> None:
 
 
 def review_restore_action(app_ctx: AppContext, ctx: Context) -> None:
-    if (idx := parse_idx_notation(ctx["idx"])) is None:
+    if (idx := action_index(ctx)) is None:
         app_ctx.status_msg = f"[red]Invalid idx parsed from: {ctx['idx']}[/red]"
         return
 
@@ -222,7 +221,7 @@ def review_restore_action(app_ctx: AppContext, ctx: Context) -> None:
 
 
 def review_message_action(app_ctx: AppContext, ctx: Context) -> None:
-    if (idx := parse_idx_notation(ctx["idx"])) is None:
+    if (idx := action_index(ctx)) is None:
         app_ctx.status_msg = f"[red]Invalid idx parsed from: {ctx['idx']}[/red]"
         return
 
@@ -234,7 +233,7 @@ def review_submit_action(app_ctx: AppContext, ctx: Context) -> None:
         app_ctx.status_msg = "[yellow]Submit cancelled[/yellow]"
         return
 
-    if (idx := parse_idx_notation(ctx["idx"])) is None:
+    if (idx := action_index(ctx)) is None:
         app_ctx.status_msg = f"[red]Invalid idx parsed from: {ctx['idx']}[/red]"
         return
 
@@ -242,7 +241,7 @@ def review_submit_action(app_ctx: AppContext, ctx: Context) -> None:
 
 
 def review_code_review_action(app_ctx: AppContext, ctx: Context) -> None:
-    if (idx := parse_idx_notation(ctx["idx"])) is None:
+    if (idx := action_index(ctx)) is None:
         app_ctx.status_msg = f"[red]Invalid idx parsed from: {ctx['idx']}[/red]"
         return
 

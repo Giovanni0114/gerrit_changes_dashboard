@@ -11,7 +11,6 @@ from gcd.core.utils import get_email_from_git_config
 if TYPE_CHECKING:
     from gcd.core import changes, config
 
-Context = dict[str, str]
 CommentRecord = dict[str, object]
 CommentQueryResult = list[CommentRecord] | dict[str, str]
 
@@ -108,15 +107,12 @@ class TrackedChange:
         super().__setattr__(name, value)
 
     @property
+    def tag_comments(self) -> list[str]:
+        return [comment for comment in self.comments if comment.startswith("#") and " " not in comment]
+
+    @property
     def tags(self) -> str | None:
-        def _is_tag(comment: str) -> bool:
-            return comment.startswith("#") and " " not in comment
-
-        tags = [comment for comment in self.comments if _is_tag(comment)]
-        if tags:
-            return " ".join(tags)
-
-        return None
+        return " ".join(self.tag_comments) or None
 
     def __hash__(self) -> int:
         return hash(self.id)
@@ -134,29 +130,38 @@ class TrackedChange:
 class Index:
     values: frozenset[int]
     wildcard: bool = False
+    change_ids: frozenset[ChangeIdentifier] = frozenset()
 
     def empty(self) -> bool:
-        return len(self.values) == 0
+        return len(self) == 0
 
     def single(self) -> bool:
-        return len(self.values) == 1
+        return len(self) == 1
 
     def __contains__(self, item: int) -> bool:
         return item in self.values
 
     def __len__(self) -> int:
-        return len(self.values)
+        return len(self.change_ids or self.values)
 
     def __iter__(self) -> Iterator[int]:
         return iter(sorted(self.values))
 
     def __str__(self) -> str:
+        if self.change_ids:
+            return f"Index({list(self.change_ids)})"
         return f"Index({sorted(self.values)})"
 
     def resolve(self, changes_store: changes.Changes) -> list[TrackedChange]:
+        if self.change_ids:
+            return [ch for ch in changes_store.get_all() if ch.id in self.change_ids]
         resolved = [changes_store.at(idx - 1) for idx in self.values]
         resolved = [ch for ch in resolved if ch is not None]
         return resolved
+
+
+class Context(dict[str, str]):
+    selected_index: Index | None = None
 
 
 @runtime_checkable

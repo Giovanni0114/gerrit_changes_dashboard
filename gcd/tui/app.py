@@ -440,7 +440,7 @@ class App:
 
     def open_change_webui(self, rows: Index, new_window: bool = False) -> None:
         changes = self._resolve_index(rows)
-        if new_window:
+        if new_window and changes:
             self._open_change_webui(changes[0], True)
             changes = changes[1:]
 
@@ -524,13 +524,19 @@ class App:
             ]
 
         selected_rows = self.input.selected_rows()
+        selected_changes = self.input.selected_change_ids()
         cursor_row = self.input.cursor
         tables = []
         rows = []
         for title, changes in sections:
             tables.append(
                 build_table(
-                    changes, selected_rows, header_text=title, index_start_at=len(rows) + 1, cursor_row=cursor_row
+                    changes,
+                    selected_rows,
+                    header_text=title,
+                    index_start_at=len(rows) + 1,
+                    cursor_row=cursor_row,
+                    selected_changes=selected_changes,
                 )
             )
             rows.extend(changes)
@@ -560,7 +566,7 @@ class App:
                 return [(project, projects[project]) for project in ordered_projects if projects[project]]
         return []
 
-    def build(self, prompt_msg: str = "") -> Group:
+    def build(self, prompt_msg: str | None = None) -> Group:
         """Build the display layout (header, optional prompt, table with hints in caption)."""
         header = build_header()
 
@@ -578,6 +584,8 @@ class App:
         if self._live_board is not None:
             self._pending_live_rows = tuple(json.dumps(board_record(ch)).encode() for ch in rows)
 
+        if prompt_msg is None:
+            prompt_msg = self.input.prompt()
         return build_layout(header, tables, footer, prompt=prompt_msg, show_header=self.config.show_header or False)
 
     def visual_update_if_needed(self, live: Live) -> None:
@@ -587,7 +595,7 @@ class App:
 
     def _paint(self, live: Live) -> None:
         # auto_refresh is disabled on the Live, so force the paint ourselves.
-        live.update(self.build(self.input.prompt()), refresh=True)
+        live.update(self.build(), refresh=True)
         self._publish_live_rows(live)
 
     def _publish_live_rows(self, live: Live) -> None:
@@ -948,7 +956,7 @@ class App:
 
         try:
             with (
-                Live(self.build(self.input.prompt()), console=_console, auto_refresh=False, screen=True) as live,
+                Live(self.build(), console=_console, auto_refresh=False, screen=True) as live,
                 ExitStack() as display,
             ):
                 if self._live_board is not None:
@@ -998,9 +1006,11 @@ class App:
                 key = self.key_queue.get_nowait()
             except Empty:
                 break
+            had_tag_selection = bool(self.input.selected_change_ids())
             self.input.handle_key(key)
             self.needs_visual_update = True
-            if not self.running:
+            # Paint a newly selected tag before consuming any queued confirmation.
+            if not self.running or (not had_tag_selection and self.input.selected_change_ids()):
                 break
 
     def _check_pending_editor(self, live: Live) -> None:
