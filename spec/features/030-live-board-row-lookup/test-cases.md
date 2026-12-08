@@ -6,6 +6,8 @@
 | Query instance, tag, and project layouts with grouping and hidden tags | Each index resolves in rendered order, including separate indices for a change shown more than once. |
 | Two instances have the same Gerrit change number | A lookup resolves the instance actually assigned to the row. |
 | JSON lookup with local comments or missing Gerrit metadata | Return one record with the right identity and available fields; no SSH or cache writes. |
+| Display a selected row with comments and approvals | Show a detail view containing the requested index, change identity, metadata, multiline comments, and all approvals. |
+| Select a row with `-s`, including with `--json` | Copy the Gerrit number rather than the row index and preserve normal stdout. On clipboard failure, keep stdout and return a nonzero exit with a diagnostic. |
 | Request during refresh and after a repaint | Return one consistent record from the latest completed paint at lookup time. |
 | Launch a second TUI for the same file via another config or a symlink | The second launch fails before touching board or cache data; the original still answers lookups. |
 | Launch on another tracked-changes file | Both TUIs work; the CLI reaches the board selected by its config. |

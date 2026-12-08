@@ -3,8 +3,8 @@
 ## Goal and CLI
 
 ```text
-gcd board '#12' [--json]
-gcd --config custom.toml board '#12' [--json]
+gcd board '#12' [-s] [--json]
+gcd --config custom.toml board '#12' [-s] [--json]
 ```
 
 `#N` selects the positive, one-based row number assigned by the running TUI
@@ -13,18 +13,22 @@ comment. The lookup works for each layout, including grouped layouts with
 hidden rows or the same change assigned to more than one row. A numbered row
 still counts if it is outside the visible terminal area.
 
-Show one change using the existing board table or a one-element array in the
-existing `board --json` format. Use the information available to the TUI for that
-row, including tracked comments, with no Gerrit request. Missing Gerrit metadata
-does not make an assigned row invalid: return its identity and the available
-fields. `--reload` is a usage error with `#N`.
+Show the selected change as a detail view with its TUI index, change identity,
+metadata, tracked comments, and current patch-set approvals from the snapshot.
+`--json` still emits a one-element array in the existing format. No Gerrit
+request is made. Missing Gerrit metadata does not invalidate an assigned row.
+`--reload` is a usage error with `#N`.
+
+`-s` copies just the decimal Gerrit change number to the clipboard, alongside
+normal detail or JSON output. If the clipboard is unavailable or the copy
+fails, preserve stdout, report the error on stderr, and exit nonzero.
 
 Board tables show `Index` and `Instance` columns. The full table lists tracked
 changes in ascending live TUI index order, then unassigned changes in tracking
 order. A change assigned multiple indices appears once, sorted by its first
 index and displaying all its indices. Unassigned changes show `—`; if the TUI
-snapshot is unavailable, all changes are unassigned. `gcd board '#N'` displays
-the selected index. JSON output keeps its existing order and schema.
+snapshot is unavailable, all changes are unassigned. JSON output keeps its
+existing order and schema.
 
 ## Ownership and data flow
 
