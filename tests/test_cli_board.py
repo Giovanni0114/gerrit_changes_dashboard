@@ -10,9 +10,11 @@ from threading import Event
 import pytest
 from rich.console import Console
 
+from gcd.cli import board
 from gcd.cli.board import run
 from gcd.cli.query import render_table
 from gcd.core.cache import SshCache
+from gcd.core.live_board import LiveBoard
 from gcd.core.models import ApprovalEntry, TrackedChange
 from gcd.core.ssh import SSHCommunication, SshResult
 from gcd.tui import app as app_module
@@ -610,3 +612,83 @@ def test_cli_help_lists_board_subcommands(
     out = capsys.readouterr().out
     for subcommand in ("add", "comments", "instances"):
         assert subcommand in out
+
+
+@pytest.fixture
+def active_row(config, live_runtime):
+    record = {"number": 42, "instance": "staging", "project": None, "subject": None, "comments": ["#review"]}
+    with LiveBoard(config.changes_path) as owner:
+        owner.publish((json.dumps(record).encode(),))
+        yield record
+
+
+def _run_cli(monkeypatch, *args: str) -> int:
+    monkeypatch.setattr(sys, "argv", ["gcd", *args])
+    with pytest.raises(SystemExit) as exc:
+        app_module.main()
+    return exc.value.code
+
+
+def test_live_board_row_json_uses_active_board(config_path, active_row, monkeypatch, capsys):
+    custom = config_path.with_name("settings#review.toml")
+    config_path.rename(custom)
+
+    def fail(*args, **kwargs):
+        pytest.fail("live board row tried to load changes, cache, or Gerrit")
+
+    monkeypatch.setattr(board, "Changes", fail)
+    monkeypatch.setattr(board, "SshCache", fail)
+    monkeypatch.setattr(SSHCommunication, "execute_ssh_request", fail)
+    assert _run_cli(monkeypatch, f"--config={custom}", "board", "#1", "--json") == 0
+    out, err = capsys.readouterr()
+    assert json.loads(out) == [active_row]
+    assert not err
+
+
+def test_live_board_row_table(config_path, active_row, monkeypatch, capsys):
+    custom = config_path.with_name("board")
+    config_path.rename(custom)
+    monkeypatch.chdir(custom.parent)
+    assert _run_cli(monkeypatch, "--conf", "board", "board", "#1") == 0
+    out, err = capsys.readouterr()
+    assert "staging" in out and "42" in out
+    assert "#review" in out
+    assert not err
+
+
+@pytest.mark.parametrize(
+    ("args", "code", "message"),
+    [
+        (("#0",), 2, "positive"),
+        (("#-1",), 2, "positive"),
+        (("#nope",), 2, "positive"),
+        (("#12", "--reload"), 2, "--reload"),
+        (("#12",), 1, "not assigned"),
+    ],
+)
+def test_live_board_row_errors(config_path, active_row, monkeypatch, capsys, args, code, message):
+    assert _run_cli(monkeypatch, "-c", str(config_path), "board", *args, "--json") == code
+    out, err = capsys.readouterr()
+    assert not out
+    assert message in err
+
+
+def test_live_board_row_requires_a_running_tui(config_path, live_runtime, monkeypatch, capsys):
+    assert _run_cli(monkeypatch, "-c", str(config_path), "board", "#1", "--json") == 1
+    out, err = capsys.readouterr()
+    assert not out
+    assert "No running TUI" in err
+
+
+def test_live_board_row_missing_config_is_reported_on_stderr(tmp_path, monkeypatch, capsys):
+    assert _run_cli(monkeypatch, "-c", str(tmp_path / "missing.toml"), "board", "#1", "--json") == 1
+    out, err = capsys.readouterr()
+    assert not out
+    assert "Config file not found" in err
+
+
+def test_comments_selector_with_hash_is_not_a_row(config_path, monkeypatch, capsys):
+    assert _run_cli(monkeypatch, "-c", str(config_path), "board", "comments", "prod#qa:42") == 1
+    out, err = capsys.readouterr()
+    assert not out
+    assert "Unknown Gerrit instance 'prod#qa'" in err

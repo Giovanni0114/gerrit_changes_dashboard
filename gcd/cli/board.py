@@ -13,6 +13,7 @@ from gcd.core.cache import SshCache
 from gcd.core.changes import Changes
 from gcd.core.config import AppConfig
 from gcd.core.gerrit import GerritCommunication, GerritQueryError
+from gcd.core.live_board import LiveBoardError, lookup_row
 from gcd.core.models import ApprovalEntry, GerritInstance, TrackedChange
 
 _SUBCOMMAND_HELP = {
@@ -23,9 +24,36 @@ _SUBCOMMAND_HELP = {
 BOARD_HELP = f"List tracked changes or run: {', '.join(_SUBCOMMAND_HELP)}"
 
 
-def configure_parser(parser: argparse.ArgumentParser) -> None:
+def has_row_operand(argv: list[str]) -> bool:
+    """Recognize `board #N` without mistaking a global config value for `board`."""
+    arguments = iter(argv)
+    for arg in arguments:
+        option, equals, _ = arg.partition("=")
+        if arg == "-c" or (len(option) > 2 and "--config".startswith(option) and not equals):
+            next(arguments, None)
+        elif not arg.startswith("-"):
+            return arg == "board" and next(arguments, "").startswith("#")
+    return False
+
+
+def parse_row_selector(value: str) -> int:
+    number = value.removeprefix("#")
+    if not value.startswith("#") or not number.isascii() or not number.isdecimal() or not number.lstrip("0"):
+        raise argparse.ArgumentTypeError("expected a positive TUI row number, such as '#12'")
+    try:
+        return int(number)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("TUI row number is too large") from exc
+
+
+def configure_parser(parser: argparse.ArgumentParser, *, live_row: bool = False) -> None:
     parser.add_argument("--json", action="store_true", help="List tracked changes as JSON instead of tables")
     parser.add_argument("--reload", action="store_true", help="Refresh tracked changes from Gerrit and update cache")
+    if live_row:
+        parser.add_argument("row_index", metavar="'#N'", type=parse_row_selector)
+        return
+
+    parser.epilog = "Use gcd board '#N' [--json] to show row N from the running TUI. Quote '#N' in the shell."
     operations = parser.add_subparsers(dest="board_operation", title="subcommands")
     subcommands = {name: operations.add_parser(name, help=help_text) for name, help_text in _SUBCOMMAND_HELP.items()}
     add = subcommands["add"]
@@ -74,7 +102,7 @@ def _add(config: AppConfig, selectors: list[ChangeSelector], comm: GerritCommuni
     return 0
 
 
-def _render(console: Console, records: list[dict]) -> None:
+def _render(console: Console, records: list[dict], *, include_comments: bool = False) -> None:
     grouped: dict[str, list[dict]] = {}
     for record in records:
         grouped.setdefault(record["instance"], []).append(
@@ -86,7 +114,7 @@ def _render(console: Console, records: list[dict]) -> None:
         )
 
     for instance_name, instance_records in grouped.items():
-        render_table(console, instance_name, instance_records)
+        render_table(console, instance_name, instance_records, include_comments=include_comments)
 
 
 def _apply_query_result(ch: TrackedChange, data: dict) -> None:
@@ -167,6 +195,18 @@ def run(
     comm: GerritCommunication | None = None,
     console: Console | None = None,
 ) -> int:
+    if (index := getattr(args, "row_index", None)) is not None:
+        try:
+            record = lookup_row(config.changes_path, index)
+        except LiveBoardError as exc:
+            print(f"gcd board #{index}: {exc}", file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps([record], indent=2))
+        else:
+            _render(console or Console(), [record], include_comments=True)
+        return 0
+
     operation = getattr(args, "board_operation", None)
     if operation == "add":
         return _add(config, args.selectors, comm)

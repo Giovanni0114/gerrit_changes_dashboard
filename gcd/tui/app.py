@@ -3,11 +3,13 @@ import shlex
 import subprocess
 import time
 import webbrowser
+from _thread import LockType
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
+from dataclasses import replace
 from pathlib import Path
 from queue import Empty, Queue
-from threading import Event, Thread, current_thread, main_thread
+from threading import Event, Lock, Thread, current_thread, main_thread
 from typing import Literal
 
 from rich.console import Console, Group
@@ -59,48 +61,57 @@ def _merge_identical_values(data: dict[str, list[TrackedChange]]):
     return result
 
 
-def _store_result(ch: TrackedChange | None, data: dict, cache: SshCache, plugin_manager: PluginManager) -> None:
+def _store_result(
+    ch: TrackedChange | None,
+    data: dict,
+    cache: SshCache,
+    plugin_manager: PluginManager,
+    *,
+    refresh_lock: LockType | None = None,
+) -> None:
     if ch is None:
         return
 
-    if "error" in data:
-        ch.error = data["error"]
-        return
+    with refresh_lock if refresh_lock is not None else nullcontext():
+        if "error" in data:
+            ch.error = data["error"]
+            return
 
-    ch.error = None
+        ch.error = None
+        ch.subject = data.get("subject")
+        ch.project = data.get("project")
+        owner = data.get("owner")
+        ch.owner = owner.copy() if isinstance(owner, dict) else None
+        ch.url = data.get("url")
 
-    ch.subject = data.get("subject")
-    ch.project = data.get("project")
-    owner = data.get("owner")
-    ch.owner = owner.copy() if isinstance(owner, dict) else None
-    ch.url = data.get("url")
+        patch_set = data.get("currentPatchSet", {})
+        ch.current_revision = patch_set.get("revision")
+        ch.current_patchset_number = patch_set.get("number")
+        old_approvals = ch.approvals
+        approvals = [
+            ApprovalEntry(a.get("type", "?"), a.get("value", ""), a.get("by", {}).get("name", ""))
+            for a in patch_set.get("approvals", [])
+        ]
+        ch.approvals = approvals
+        stopped_waiting = ch.waiting and approvals != old_approvals
+        if stopped_waiting:
+            ch.waiting = False
 
-    patch_set = data.get("currentPatchSet", {})
-    ch.current_revision = patch_set.get("revision")
-    ch.current_patchset_number = patch_set.get("number")
+        was_submitted = ch.submitted
+        ch.submitted = submitted = any(a.is_submitted() for a in approvals)
+        ch.abandoned = data.get("status") == "ABANDONED"
+        ch.is_wip = bool(data.get("wip", False))
 
-    old_approvals = ch.approvals.copy()
-
-    ch.approvals = [
-        ApprovalEntry(a.get("type", "?"), a.get("value", ""), a.get("by", {}).get("name", ""))
-        for a in patch_set.get("approvals", [])
-    ]
-
-    for approval in ch.approvals:
+    # Plugins may perform I/O; do not keep a paint waiting for them.
+    for approval in approvals:
         if approval not in old_approvals:
             plugin_manager.emit("new_approval", ch.instance, ch.id, approval)
 
-    if ch.waiting and ch.approvals != old_approvals:
-        ch.waiting = False
+    if stopped_waiting:
         plugin_manager.emit("status_changed", ch.instance, ch.id, ("waiting", False))
 
-    was_submitted = ch.submitted
-    ch.submitted = any(a.is_submitted() for a in ch.approvals)
-    ch.abandoned = data.get("status") == "ABANDONED"
-    ch.is_wip = bool(data.get("wip", False))
-
-    if ch.submitted != was_submitted:
-        plugin_manager.emit("status_changed", ch.instance, ch.id, ("submitted", ch.submitted))
+    if submitted != was_submitted:
+        plugin_manager.emit("status_changed", ch.instance, ch.id, ("submitted", submitted))
 
     cache.cache(ch)
 
@@ -125,6 +136,7 @@ class App:
         self.refresh_done = Event()
         self.refresh_done.set()
         self.refresh_pending: bool = False
+        self._refresh_lock = Lock()
         self.seconds_since_refresh: float = 0.0
         self.seconds_since_config_poll: float = 0.0
         self.pending_editor: EditorTarget | None = None
@@ -150,10 +162,8 @@ class App:
         _log.info(f"app plugins: {self.plugin_manager.plugins_per_instance}")
 
     def _sync_cache_with_changes(self) -> None:
-        """Evict orphaned cache entries and hydrate tracked changes from cache."""
-        tracked = self.changes.get_all()
-        self.cache.evict({(ch.number, ch.instance) for ch in tracked})
-        for ch in tracked:
+        """Hydrate tracked changes from the cache, which may serve other boards."""
+        for ch in self.changes.get_all():
             self.cache.hydrate(ch)
 
     def _resolve_index(self, rows: Index) -> list[TrackedChange]:
@@ -175,7 +185,8 @@ class App:
     def _query(self, ch: TrackedChange) -> tuple[TrackedChange | None, dict]:
         instance = self.config.get_instance_by_name(ch.instance)
         if instance is None:
-            ch.error = f'unknown instance "{ch.instance}"'
+            with self._refresh_lock:
+                ch.error = f'unknown instance "{ch.instance}"'
             _log.warning("query skipped: unknown instance %r for change %s", ch.instance, ch.number)
             return None, {}
 
@@ -187,7 +198,7 @@ class App:
 
         with ThreadPoolExecutor(max_workers=len(changes) or 1) as pool:
             for ch, data in pool.map(self._query, changes):
-                _store_result(ch, data, self.cache, self.plugin_manager)
+                _store_result(ch, data, self.cache, self.plugin_manager, refresh_lock=self._refresh_lock)
 
     def query_active_changes(self) -> None:
         self._do_query(self.changes.get_running())
@@ -504,78 +515,50 @@ class App:
         return tables, [ch.id for ch in rows]
 
     def _make_tables_with_rows(self) -> tuple[list[Table], list[TrackedChange]]:
+        # Take the grouping and row data at the same point in the refresh.
+        # Copy comments too, since background plugins may append to them.
+        with self._refresh_lock:
+            sections = [
+                (title, [replace(ch, comments=ch.comments.copy()) for ch in changes])
+                for title, changes in self._table_sections()
+            ]
+
+        selected_rows = self.input.selected_rows()
+        cursor_row = self.input.cursor
         tables = []
         rows = []
+        for title, changes in sections:
+            tables.append(
+                build_table(
+                    changes, selected_rows, header_text=title, index_start_at=len(rows) + 1, cursor_row=cursor_row
+                )
+            )
+            rows.extend(changes)
+        return tables, rows
 
+    def _table_sections(self) -> list[tuple[str | None, list[TrackedChange]]]:
+        changes = self.changes.get_all()
         match self.config.layout:
             case Layout.DEFAULT:
-                changes = self.changes.get_all()
-                tables.append(build_table(changes, self.input.selected_rows(), cursor_row=self.input.cursor))
-                rows.extend(changes)
-
+                return [(None, changes)]
             case Layout.INSTANCES:
-                index_global = 1
-                for instance in self.config.instances:
-                    changes = [ch for ch in self.changes.get_all() if ch.instance == instance.name]
-
-                    if changes:
-                        tables.append(
-                            build_table(
-                                changes,
-                                self.input.selected_rows(),
-                                header_text=instance.name,
-                                index_start_at=index_global,
-                                cursor_row=self.input.cursor,
-                            )
-                        )
-
-                        index_global += len(changes)
-                        rows.extend(changes)
-
+                return [
+                    (instance.name, group)
+                    for instance in self.config.instances
+                    if (group := [ch for ch in changes if ch.instance == instance.name])
+                ]
             case Layout.TAGS:
                 tags = self.changes.get_all_per_tag()
-                index_global = 1
-
-                for tag in sorted(tags):
-                    changes = tags[tag]
-                    if not changes or any(t in self.config.hide_tags for t in tag.split()):
-                        continue
-
-                    tables.append(
-                        build_table(
-                            changes,
-                            self.input.selected_rows(),
-                            header_text=tag,
-                            index_start_at=index_global,
-                            cursor_row=self.input.cursor,
-                        )
-                    )
-                    index_global += len(changes)
-                    rows.extend(changes)
-
+                return [
+                    (tag, tags[tag])
+                    for tag in sorted(tags)
+                    if tags[tag] and not any(value in self.config.hide_tags for value in tag.split())
+                ]
             case Layout.PROJECTS:
-                per_projects = self.changes.get_all_per_project()
-                index_global = 1
-
-                for project in sorted(per_projects, key=lambda project: project or ""):
-                    changes = per_projects[project]
-                    if not changes:
-                        continue
-
-                    tables.append(
-                        build_table(
-                            changes,
-                            self.input.selected_rows(),
-                            header_text=project,
-                            index_start_at=index_global,
-                            cursor_row=self.input.cursor,
-                        )
-                    )
-
-                    index_global += len(changes)
-                    rows.extend(changes)
-
-        return tables, rows
+                projects = self.changes.get_all_per_project()
+                ordered_projects = sorted(projects, key=lambda project: project or "")
+                return [(project, projects[project]) for project in ordered_projects if projects[project]]
+        return []
 
     def build(self, prompt_msg: str = "") -> Group:
         """Build the display layout (header, optional prompt, table with hints in caption)."""
@@ -605,11 +588,12 @@ class App:
     def _paint(self, live: Live) -> None:
         # auto_refresh is disabled on the Live, so force the paint ourselves.
         live.update(self.build(self.input.prompt()), refresh=True)
-        self._publish_live_rows()
+        self._publish_live_rows(live)
 
-    def _publish_live_rows(self) -> None:
+    def _publish_live_rows(self, live: Live) -> None:
         if self._live_board is not None:
-            self._live_board.publish(self._pending_live_rows)
+            displayed = live.console.is_terminal and not live.console.is_dumb_terminal
+            self._live_board.publish(self._pending_live_rows if displayed else None)
 
     def _check_terminal_resize(self) -> None:
         """Flag a repaint on terminal resize.
@@ -969,7 +953,7 @@ class App:
             ):
                 if self._live_board is not None:
                     display.callback(self._live_board.publish, None)
-                self._publish_live_rows()
+                self._publish_live_rows(live)
                 self._live = live
                 while self.running:
                     time.sleep(self.config.ui_refresh_interval_sec)
@@ -1084,10 +1068,13 @@ def main() -> None:
     query_parser.add_argument("--json", action="store_true", help="Emit JSON instead of a table")
 
     board_parser = subparsers.add_parser("board", help=board.BOARD_HELP)
-    board.configure_parser(board_parser)
+    board.configure_parser(board_parser, live_row=board.has_row_operand(sys.argv[1:]))
 
     args = parser.parse_args()
     board_operation = getattr(args, "board_operation", None)
+    row_index = getattr(args, "row_index", None)
+    if row_index is not None and args.reload:
+        board_parser.error("--reload cannot be used with a live TUI row")
     if board_operation and (args.json or args.reload):
         hint = "; use comments --json for JSON output" if board_operation == "comments" else ""
         board_parser.error(f"board listing options cannot be used with {board_operation}{hint}")
@@ -1099,7 +1086,7 @@ def main() -> None:
         sys.exit(0)
 
     if not config_path.exists():
-        stream = sys.stderr if board_operation else sys.stdout
+        stream = sys.stderr if board_operation or row_index is not None else sys.stdout
         print(f"Config file not found: {config_path}", file=stream)
         print("Run with --init to generate an example, or create it manually.", file=stream)
         sys.exit(1)
@@ -1107,7 +1094,7 @@ def main() -> None:
     try:
         config = AppConfig(config_path)
     except (OSError, ValueError) as ex:
-        if not board_operation:
+        if not board_operation and row_index is None:
             raise
         print(f"Could not load config {config_path}: {ex}", file=sys.stderr)
         sys.exit(1)
@@ -1122,7 +1109,7 @@ def main() -> None:
     try:
         with LiveBoard(config.changes_path) as live_board:
             if args.clear_cache:
-                config.cache_path.unlink(missing_ok=True)
+                SshCache.clear_file(config.cache_path)
                 _log.info("cleared cache=%s", config.cache_path)
 
             with NoEcho():

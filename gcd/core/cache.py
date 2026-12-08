@@ -1,7 +1,9 @@
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Lock
 
+from gcd.core.json_file import lock_file, write_json
 from gcd.core.logs import app_logger
 from gcd.core.models import ApprovalEntry, TrackedChange
 
@@ -80,9 +82,9 @@ def _key(number: int, instance: str) -> str:
 class SshCache:
     def __init__(self, path: Path) -> None:
         self.path = path
-        self._entries: dict[str, CacheEntry] = {}
-        self._dirty: bool = False
-        self.load_file()
+        self._lock = Lock()
+        self._entries = self._read_file(path)
+        self._pending: dict[str, CacheEntry | None] = {}
         self._file_mtime: float = self._mtime()
 
     def _mtime(self) -> float:
@@ -94,18 +96,19 @@ class SshCache:
     def is_file_changed(self) -> bool:
         return self._mtime() != self._file_mtime
 
-    def load_file(self) -> None:
-        if not self.path.exists():
-            return
+    @staticmethod
+    def _read_file(path: Path) -> dict[str, CacheEntry]:
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
         except (OSError, json.JSONDecodeError) as exc:
             _log.warning("cache load failed, starting empty: %s", exc)
-            return
+            return {}
 
         if not isinstance(data, dict):
-            _log.warning("cache file %s is not an object, starting empty", self.path)
-            return
+            _log.warning("cache file %s is not an object, starting empty", path)
+            return {}
 
         loaded: dict[str, CacheEntry] = {}
         for key, value in data.items():
@@ -115,17 +118,29 @@ class SshCache:
                 loaded[key] = CacheEntry.from_json(value)
             except (TypeError, ValueError) as exc:
                 _log.warning("skipping malformed cache entry %s: %s", key, exc)
-        self._entries = loaded
-        self._dirty = False
+        return loaded
+
+    @staticmethod
+    def clear_file(path: Path) -> None:
+        with lock_file(path) as target:
+            target.unlink(missing_ok=True)
 
     def save_file(self) -> bool:
-        if not self._dirty:
-            return False
-        data = {key: entry.to_json() for key, entry in self._entries.items()}
-        self.path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        self._file_mtime = self._mtime()
-        self._dirty = False
-        return True
+        with self._lock:
+            if not self._pending:
+                return False
+            with lock_file(self.path) as target:
+                entries = self._read_file(target)
+                for key, entry in self._pending.items():
+                    if entry is None:
+                        entries.pop(key, None)
+                    else:
+                        entries[key] = entry
+                write_json(target, {key: entry.to_json() for key, entry in entries.items()})
+                self._entries = entries
+                self._file_mtime = self._mtime()
+                self._pending.clear()
+            return True
 
     def get(self, change: TrackedChange) -> CacheEntry | None:
         return self._entries.get(_key(change.number, change.instance))
@@ -134,17 +149,19 @@ class SshCache:
         return _key(change.number, change.instance) in self._entries
 
     def cache(self, change: TrackedChange) -> None:
-        self._entries[_key(change.number, change.instance)] = CacheEntry.from_change(change)
-        self._dirty = True
+        key = _key(change.number, change.instance)
+        entry = CacheEntry.from_change(change)
+        with self._lock:
+            self._entries[key] = self._pending[key] = entry
 
     def evict(self, keep: set[tuple[int, str]]) -> int:
         keep_keys = {_key(n, i) for n, i in keep}
-        before = len(self._entries)
-        self._entries = {k: v for k, v in self._entries.items() if k in keep_keys}
-        removed = before - len(self._entries)
-        if removed:
-            self._dirty = True
-        return removed
+        with self._lock:
+            removed = self._entries.keys() - keep_keys
+            for key in removed:
+                del self._entries[key]
+                self._pending[key] = None
+            return len(removed)
 
     def hydrate(self, ch: TrackedChange) -> None:
         if (entry := self.get(ch)) is None:

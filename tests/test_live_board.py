@@ -49,6 +49,15 @@ def test_lookup_errors(runtime, tmp_path):
             live_board.lookup_row(board, 1)
 
 
+def test_runtime_prefers_private_system_directory(monkeypatch, tmp_path):
+    system_runtime = tmp_path / "system-runtime"
+    system_runtime.mkdir(mode=0o700)
+    monkeypatch.setattr(live_board, "_system_runtime_dir", lambda: system_runtime, raising=False)
+
+    assert live_board._runtime_dir() == system_runtime / "gcd"
+    assert (system_runtime / "gcd").stat().st_mode & 0o777 == 0o700
+
+
 def test_lookup_deadline(runtime, tmp_path, monkeypatch):
     board = tmp_path / "changes.json"
     monkeypatch.setattr(live_board, "_IO_TIMEOUT", 0.15)
