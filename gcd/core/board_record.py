@@ -1,7 +1,7 @@
 from gcd.core.models import TrackedChange
 
 
-def board_record(ch: TrackedChange, error: str | None = None) -> dict:
+def board_record(ch: TrackedChange, error: str | None = None, *, ci_running_jobs: int | None = None) -> dict:
     result = {
         "number": ch.number,
         "instance": ch.instance,
@@ -15,6 +15,7 @@ def board_record(ch: TrackedChange, error: str | None = None) -> dict:
         "abandoned": ch.abandoned,
         "is_wip": ch.is_wip,
         "comments": ch.comments,
+        "ci_running_jobs": ci_running_jobs,
         "approvals": [
             {"label": approval.label, "value": approval.value, "by": approval.by} for approval in ch.approvals
         ],

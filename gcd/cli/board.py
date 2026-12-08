@@ -15,9 +15,10 @@ from gcd.cli.query import render_table
 from gcd.core.board_record import board_record
 from gcd.core.cache import SshCache
 from gcd.core.changes import Changes
+from gcd.core.ci_jobs import running_job_counts
 from gcd.core.config import AppConfig
 from gcd.core.gerrit import GerritCommunication, GerritQueryError
-from gcd.core.live_board import LiveBoardError, lookup_row, lookup_row_assignments
+from gcd.core.live_board import LiveBoardError, lookup_row, lookup_rows
 from gcd.core.models import ApprovalEntry, ChangeIdentifier, GerritInstance, TrackedChange
 
 _SUBCOMMAND_HELP = {
@@ -156,6 +157,7 @@ def _render_details(console: Console, index: int, record: dict) -> None:
         ("Work in progress", "Yes" if record.get("is_wip") else "No"),
         ("Patch set", record.get("current_patchset_number")),
         ("Revision", record.get("current_revision")),
+        ("Running CI jobs", record.get("ci_running_jobs")),
     )
     styles = {"Change": "bold magenta", "Status": status_style}
     if url := record.get("url"):
@@ -209,6 +211,35 @@ def _apply_query_result(ch: TrackedChange, data: dict) -> None:
 
 def _reload_one(comm: GerritCommunication, instance: GerritInstance, ch: TrackedChange) -> dict:
     return comm.query_change(instance, str(ch.number))
+
+
+def _refresh_ci(config: AppConfig, changes: list[TrackedChange], records: list[dict]) -> None:
+    patchsets: dict[GerritInstance, dict[int, int]] = {}
+    eligible = []
+    for ch, record in zip(changes, records, strict=True):
+        if "error" in record or ch.disabled or ch.deleted or ch.current_patchset_number is None:
+            continue
+        instance = config.get_instance_by_name(ch.instance)
+        if instance is not None and instance.ci_mongodb_uri:
+            patchsets.setdefault(instance, {})[ch.number] = ch.current_patchset_number
+            eligible.append((instance, record))
+
+    counts = {instance: running_job_counts(instance, numbers) for instance, numbers in patchsets.items()}
+    for instance, record in eligible:
+        number = record["number"]
+        if patchsets[instance][number] == record["current_patchset_number"]:
+            record["ci_running_jobs"] = counts[instance].get(number)
+
+
+def _use_live_ci(changes: list[TrackedChange], records: list[dict], live_rows: list[dict]) -> None:
+    counts = {
+        (row["instance"], row["number"], row["current_patchset_number"]): row["ci_running_jobs"]
+        for row in live_rows
+        if row.get("current_patchset_number") is not None and row.get("ci_running_jobs") is not None
+    }
+    for ch, record in zip(changes, records, strict=True):
+        if not (ch.disabled or ch.deleted):
+            record["ci_running_jobs"] = counts.get((ch.instance, ch.number, ch.current_patchset_number))
 
 
 def _reload(
@@ -267,6 +298,7 @@ def run(
         except LiveBoardError as exc:
             print(f"gcd board #{index}: {exc}", file=sys.stderr)
             return 1
+        record.setdefault("ci_running_jobs", None)
         if args.json:
             print(json.dumps([record], indent=2))
         else:
@@ -305,8 +337,18 @@ def run(
         error = None if cached else "no cached data; run board --reload"
         records.append(board_record(ch, error))
 
+    live_rows = []
+    if not args.reload or not args.json:
+        try:
+            live_rows = lookup_rows(config.changes_path)
+        except LiveBoardError:
+            pass
+
     if args.reload:
         records = _reload(config, changes, comm)
+        _refresh_ci(config, changes, records)
+    else:
+        _use_live_ci(changes, records, live_rows)
 
     if args.json:
         print(json.dumps(records, indent=2))
@@ -314,10 +356,9 @@ def run(
         for record in records:
             if error := record.get("error"):
                 print(f"[{record['instance']}] change {record['number']}: {error}", file=sys.stderr)
-        try:
-            assignments = lookup_row_assignments(config.changes_path)
-        except LiveBoardError:
-            assignments = {}
+        assignments: dict[ChangeIdentifier, list[int]] = {}
+        for index, row in enumerate(live_rows, 1):
+            assignments.setdefault(ChangeIdentifier(row["number"], row["instance"]), []).append(index)
         _render(console or Console(), records, assignments)
 
     return int(any("error" in record for record in records))

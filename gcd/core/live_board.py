@@ -10,8 +10,6 @@ from pathlib import Path
 from threading import Event, Lock, Thread
 from time import monotonic
 
-from gcd.core.models import ChangeIdentifier
-
 _IO_TIMEOUT = 1.0
 _REQUEST_TIMEOUT = 0.25
 _MAX_REQUEST = 8192
@@ -206,17 +204,15 @@ def lookup_row(changes_path: Path, index: int) -> dict:
     raise LiveBoardError("Invalid row reply from the live TUI")
 
 
-def lookup_row_assignments(changes_path: Path) -> dict[ChangeIdentifier, list[int]]:
+def lookup_rows(changes_path: Path) -> list[dict]:
     rows = _request(changes_path, b"rows\n").get("rows")
     if not isinstance(rows, list):
         raise LiveBoardError("Invalid row assignments from the live TUI")
 
-    assignments: dict[ChangeIdentifier, list[int]] = {}
-    for index, record in enumerate(rows, 1):
+    for record in rows:
         if not isinstance(record, dict):
             raise LiveBoardError("Invalid row in the live TUI snapshot")
         number, instance = record.get("number"), record.get("instance")
         if type(number) is not int or not isinstance(instance, str):
             raise LiveBoardError("Invalid change identity in the live TUI snapshot")
-        assignments.setdefault(ChangeIdentifier(number, instance), []).append(index)
-    return assignments
+    return rows

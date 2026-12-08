@@ -5,6 +5,7 @@ import pytest
 from helpers import add
 from pymongo.errors import ConnectionFailure
 
+from gcd.core.live_board import LiveBoard, lookup_row
 from gcd.tui.app import App
 
 
@@ -16,7 +17,7 @@ def test_ci_column_is_hidden_without_a_mongodb_uri(app: App) -> None:
 
 @pytest.mark.parametrize(("count", "cell"), [(0, "0"), (2, "2"), (99, "99"), (100, "…"), (None, "")])
 def test_ci_column_counts_running_jobs_on_the_current_gerrit_patchset(
-    app: App, config_path: Path, monkeypatch: pytest.MonkeyPatch, count: int | None, cell: str
+    app: App, config_path: Path, monkeypatch: pytest.MonkeyPatch, count: int | None, cell: str, live_runtime: Path
 ) -> None:
     config_path.write_text(
         config_path.read_text().replace(
@@ -39,6 +40,15 @@ def test_ci_column_counts_running_jobs_on_the_current_gerrit_patchset(
 
     app._bg_refresh()
     tables, _ = app.make_tables()
+
+    with LiveBoard(app.changes.path) as owner:
+        app._live_board = owner
+        live = MagicMock()
+        live.console.is_terminal = True
+        live.console.is_dumb_terminal = False
+        app.needs_visual_update = True
+        app.visual_update_if_needed(live)
+        assert lookup_row(app.changes.path, 1)["ci_running_jobs"] == count
 
     assert str(next(iter(tables[0].columns[3].cells))) == "Updated subject"
     ci_column = tables[0].columns[-1]

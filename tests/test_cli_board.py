@@ -277,7 +277,9 @@ def test_cached_json_uses_normalized_schema(config, capsys):
         "is_wip",
         "comments",
         "approvals",
+        "ci_running_jobs",
     }
+    assert records[0]["ci_running_jobs"] is None
     assert records[0]["comments"] == ["Follow up\nwith reviewer", "#release"]
     assert records[0]["approvals"] == [{"label": "Code-Review", "value": "2", "by": "Reviewer"}]
 
@@ -293,6 +295,50 @@ def test_missing_cache_json_contains_identity_and_error(config, capsys):
     assert record["comments"] == ["Review after CI"]
     assert record["approvals"] == []
     assert record["error"] == "no cached data; run board --reload"
+
+
+def test_board_uses_live_ci_counts_only_for_matching_patchsets(config, capsys):
+    _track(config, {"number": 10, "instance": "prod"}, {"number": 11, "instance": "prod"})
+    _cache(config, *(TrackedChange(number, "prod", current_patchset_number=3) for number in (10, 11)))
+    with LiveBoard(config.changes_path) as owner:
+        owner.publish(
+            (
+                b'{"instance":"prod","number":10,"current_patchset_number":3,"ci_running_jobs":0}',
+                b'{"instance":"prod","number":11,"current_patchset_number":2,"ci_running_jobs":4}',
+            )
+        )
+        assert run(config, _args(json_output=True), comm=FailIfCalledGerrit()) == 0
+        records = json.loads(capsys.readouterr().out)
+        assert [record["ci_running_jobs"] for record in records] == [0, None]
+
+        console, output = _console()
+        assert run(config, _args(), comm=FailIfCalledGerrit(), console=console) == 0
+        assert "CI" in output.getvalue()
+        rows = [line.split("│")[1:-1] for line in output.getvalue().splitlines() if line.startswith("│")]
+        assert [row[-1].strip() for row in rows] == ["0", ""]
+
+
+def test_reload_queries_ci_for_the_refreshed_patchset(config_path, monkeypatch, capsys):
+    from gcd.core.config import AppConfig
+
+    config_path.write_text(
+        config_path.read_text().replace(
+            "[instance.prod]", '[instance.prod]\nci_mongodb_uri = "mongodb://reports.example.com"'
+        )
+    )
+    config = AppConfig(config_path)
+    _track(config, {"number": 10, "instance": "prod"})
+    _cache(config, TrackedChange(10, "prod", current_patchset_number=2))
+    comm = FakeBoardGerrit({("prod", "10"): _gerrit_change(10, "Updated")})
+
+    def counts(instance, patchsets):
+        assert instance.name == "prod"
+        assert patchsets == {10: 4}
+        return {10: 8}
+
+    monkeypatch.setattr(board, "running_job_counts", counts, raising=False)
+    assert run(config, _args(json_output=True, reload=True), comm=comm) == 0
+    assert json.loads(capsys.readouterr().out)[0]["ci_running_jobs"] == 8
 
 
 def test_plain_board_does_not_construct_gerrit(config, monkeypatch):
@@ -660,6 +706,7 @@ def active_row(config, live_runtime):
         "url": "https://example.com/c/42",
         "current_revision": "abc123",
         "current_patchset_number": 5,
+        "ci_running_jobs": 2,
         "submitted": False,
         "abandoned": False,
         "is_wip": True,
@@ -713,6 +760,7 @@ def test_live_board_row_details(config_path, active_row, monkeypatch, capsys):
         "Change: 42",
         "Instance: staging",
         "Patch set: 5",
+        "Running CI jobs: 2",
         "Revision: abc123",
         "[green]Keep markup literal[/green]",
         "team/dashboard",
