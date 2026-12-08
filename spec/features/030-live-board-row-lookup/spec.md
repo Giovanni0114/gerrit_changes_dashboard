@@ -1,0 +1,57 @@
+# Look up a live TUI row from the CLI
+
+## Goal and CLI
+
+```text
+gcd board '#12' [--json]
+gcd --config custom.toml board '#12' [--json]
+```
+
+`#N` selects the positive, one-based row number assigned by the running TUI
+in its latest completed dashboard paint. Quote it in shells where `#` starts a
+comment. The lookup works for each layout, including grouped layouts with
+hidden rows or the same change assigned to more than one row. A numbered row
+still counts if it is outside the visible terminal area.
+
+Show one change using the existing board table or a one-element array in the
+existing `board --json` format. Use the information available to the TUI for that
+row, including tracked comments, with no Gerrit request. Missing Gerrit metadata
+does not make an assigned row invalid: return its identity and the available
+fields. `--reload` is a usage error with `#N`. The ordinary board listing and
+existing subcommands keep their current syntax and behavior.
+
+## Ownership and data flow
+
+- Allow one running TUI per canonical tracked-changes file, per user on the
+  same host. The TUI uses the file it opened at startup. Changing `changes_file`
+  requires a TUI restart to look up rows through the new path. Configurations
+  pointing to the same file reach the same TUI; different boards can run in
+  parallel.
+- The TUI claims a process-lifetime lock before touching the board or clearing
+  the cache. A second launch targeting that board exits nonzero with a clear
+  diagnostic. The OS releases the lock when the owning process exits. A new
+  owner can replace a stale socket left by a crashed process.
+- The TUI owns a read-only Unix-domain socket in a private per-user local
+  runtime directory. The CLI sends one row number and receives one board
+  record or an error. The CLI does not find the change by rereading the
+  tracking file, sorting cached data, or interpreting the index as a Gerrit
+  number.
+- Capture the ordered row records from the same rows used to build the paint.
+  Publish them together, after the paint, as a snapshot the socket handler can
+  read safely even while the TUI is busy. A concurrent lookup gets a complete
+  snapshot from one paint. The row identity is always the combination of
+  Gerrit instance and change number.
+- Lookups are unavailable until the first paint, while the TUI temporarily
+  leaves its dashboard for an external editor, and once shutdown begins.
+  Hold ownership for the full TUI session, including those periods.
+
+## Errors and verification
+
+Invalid row syntax exits with a usage error. No running TUI, a dashboard that
+is not currently displayed, an unassigned row, or unusable local communication
+exits nonzero with a diagnostic on stderr and no result on stdout, including
+with `--json`. Use a bounded wait for an unresponsive TUI. Never fall back to
+the tracked file's ordering.
+
+Exercise the CLI and TUI together for layout changes and lifecycle behavior.
+Use isolated paths and avoid real Gerrit calls. See [test cases](test-cases.md).

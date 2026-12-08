@@ -1,3 +1,12 @@
+## Look up a live TUI row from the CLI
+
+Run `gcd board '#12'` to show the change assigned to row 12 by the running
+dashboard. One TUI owns each tracked-changes file for the current user.
+
+Full spec in `spec/features/030-live-board-row-lookup/spec.md`.
+
+---
+
 ## List configured Gerrit instances
 
 Run `gcd board instances` to see the configured names, SSH host and port, and
