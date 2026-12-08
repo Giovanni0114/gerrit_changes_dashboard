@@ -8,8 +8,10 @@ layer from ``App`` construction entirely.
 
 from __future__ import annotations
 
+import pytest
 from helpers import idx
 
+from gcd.core.config import Layout
 from gcd.core.models import AppContext, TrackedChange
 
 
@@ -100,3 +102,116 @@ def test_esc_aborts_sequence(input_handler, spy_ctx):
     spy_ctx.toggle_waiting.assert_not_called()
     assert input_handler.sequence == []
     assert input_handler.current_action is None
+
+
+def test_index_tag_completion_cycles_individual_matching_tags(input_handler, spy_ctx) -> None:
+    spy_ctx.changes.append(TrackedChange(1, "prod", comments=["#alpine", "#alpha", "#other"]))
+
+    _send(input_handler, " ", "w", "#", "a", "l", "<tab>")
+    assert input_handler.input == "#alpha"
+
+    _send(input_handler, "<tab>")
+    assert input_handler.input == "#alpine"
+
+    _send(input_handler, "<tab>")
+    assert input_handler.input == "#alpha"
+
+
+def test_tag_selection_previews_exact_matches_and_includes_hidden_changes(app) -> None:
+    visible = TrackedChange(1, "prod", comments=["#triage"])
+    hidden = TrackedChange(1, "staging", comments=["#hidden", "#triage"])
+    similar = TrackedChange(2, "prod", comments=["#triage-later"])
+    for change in (visible, hidden, similar):
+        app.changes.append(change)
+    app.config.layout = Layout.TAGS
+    app.config.hide_tags = ["#hidden"]
+    app.build()
+
+    _send(app.input, " ", "w", *"#triage", "<enter>")
+    tables, row_map = app.make_tables()
+    assert row_map == [visible.id, similar.id]
+    assert next(iter(tables[0].columns[0].cells)).style == "bold not dim"
+    assert next(iter(tables[1].columns[0].cells)).style == "dim"
+    assert "1 hidden" in app.input.prompt()
+    assert not any(change.waiting for change in (visible, hidden, similar))
+
+    app.config.layout = Layout.DEFAULT
+    app.build()
+    _send(app.input, "<enter>")
+
+    assert visible.waiting and hidden.waiting
+    assert not similar.waiting
+
+
+@pytest.mark.parametrize("final_key", ["<enter>", "<esc>"])
+def test_tag_selection_stays_highlighted_during_comment_prompt(app, final_key: str) -> None:
+    first = TrackedChange(1, "prod", comments=["#triage"])
+    second = TrackedChange(2, "prod", comments=["#other", "#triage"])
+    for change in (first, second):
+        app.changes.append(change)
+    app.build()
+
+    _send(app.input, " ", "c", "a", *"#triage", "<enter>", *"note")
+
+    tables, _ = app.make_tables()
+    assert [cell.style for cell in tables[0].columns[0].cells] == ["bold not dim"] * 2
+
+    _send(app.input, final_key)
+
+    assert all(("note" in change.comments) == (final_key == "<enter>") for change in (first, second))
+    tables, _ = app.make_tables()
+    assert [cell.style for cell in tables[0].columns[0].cells] == ["dim", "dim"]
+
+
+@pytest.mark.parametrize("selector", ["#missing", "#triage,1,4", "#"])
+def test_invalid_tag_selector_keeps_index_prompt_open(app, selector: str) -> None:
+    change = TrackedChange(1, "prod", comments=["#triage"])
+    app.changes.append(change)
+    app.build()
+
+    _send(app.input, " ", "w", *selector, "<enter>")
+
+    assert app.input.input == selector
+    assert not change.waiting
+
+
+def test_index_tag_mode_cannot_start_after_a_row_number(app) -> None:
+    change = TrackedChange(1, "prod", comments=["#triage"])
+    app.changes.append(change)
+    app.build()
+
+    _send(app.input, " ", "w", "1", "#", "<enter>")
+
+    assert change.waiting
+
+
+def test_buffered_confirmation_waits_until_tag_preview_can_render(app) -> None:
+    change = TrackedChange(1, "prod", comments=["#triage"])
+    app.changes.append(change)
+    app.build()
+
+    for key in (" ", "w", *"#triage", "<enter>", "<enter>"):
+        app.key_queue.put(key)
+
+    app._check_pending_input()
+
+    tables, _ = app.make_tables()
+    assert next(iter(tables[0].columns[0].cells)).style == "bold not dim"
+    assert not change.waiting
+
+    app._check_pending_input()
+
+    assert change.waiting
+
+
+def test_open_in_new_window_handles_a_tag_target_removed_during_preview(app) -> None:
+    change = TrackedChange(1, "prod", comments=["#triage"], deleted=True)
+    app.changes.append(change)
+    app.build()
+
+    _send(app.input, " ", "O", *"#triage", "<enter>")
+    app.changes.remove_all_deleted()
+    app.build()
+    _send(app.input, "<enter>")
+
+    assert "No matching changes" in app.status_msg

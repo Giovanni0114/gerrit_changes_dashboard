@@ -9,7 +9,7 @@ from rich.table import Table
 from rich.text import Text
 
 from gcd.core.config import AppConfig
-from gcd.core.models import ApprovalEntry, TrackedChange
+from gcd.core.models import ApprovalEntry, ChangeIdentifier, TrackedChange
 
 
 def get_approvals_list(ch: TrackedChange) -> list[ApprovalEntry]:
@@ -133,6 +133,8 @@ def build_table(
     header_text: str | None = None,
     index_start_at: int = 1,
     cursor_row: int | None = None,
+    *,
+    selected_changes: frozenset[ChangeIdentifier] = frozenset(),
 ) -> Table:
     table = Table(
         expand=True,
@@ -221,7 +223,7 @@ def build_table(
         elif ch.waiting:
             styles["row"] = "on #2a2a2a"
 
-        if idx in selected:
+        if idx in selected or (selected_changes and ch.id in selected_changes):
             styles["idx"] = "bold not dim"
             styles["subject"] += " underline"
             styles["project"] += " underline"

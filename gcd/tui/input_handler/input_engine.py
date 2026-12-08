@@ -1,7 +1,9 @@
 from dataclasses import dataclass
 from typing import Callable, Iterable
 
-from gcd.core.models import AppContext, Context, Index
+from rich.markup import escape
+
+from gcd.core.models import AppContext, ChangeIdentifier, Context, Index
 from gcd.core.utils import Arrow
 
 from .context_actions import (
@@ -34,6 +36,7 @@ from .context_actions import (
 )
 from .utils import (
     InputField,
+    action_index,
     code_review_hint,
     format_idx_notation,
     generate_hints,
@@ -76,6 +79,7 @@ TEXT_FIELD = InputField("text")
 MESSAGE_FIELD = InputField("message")
 COMMENT_IDX_FIELD = InputField("comment_idx", frozenset({"a", "t"}))
 CONFIRM_FIELD = InputField("confirm", frozenset({"y", "n"}))
+TAG_PREVIEW_FIELD = InputField("preview")
 SCORE_FIELD = InputField(
     "score", digits_only=True, extra_chars=frozenset({"+", "-"}), special_hint_func=code_review_hint
 )
@@ -180,7 +184,7 @@ class InputHandler:
         self.sequence: list[str] = []
         self.input: str | None = None
         self.current_field: InputField | None = None
-        self.context: dict[str, str] = {}
+        self.context = Context()
         self.current_action: LeafAction | None = None
         self.current_index: Index | None = None
         self.cursor: int | None = None
@@ -211,6 +215,13 @@ class InputHandler:
             else:
                 hint = PROMPT_PER_LAST_KEY.get(self.sequence[-1], "")
 
+            if selected := self.selected_change_ids():
+                hidden = len(selected - self.app_context.changes.visible_ids())
+                count = f"{len(selected)} selected" + (f", {hidden} hidden" if hidden else "")
+                hint += f": {escape(self.context['idx'])} ({count})"
+                if self.current_field is TAG_PREVIEW_FIELD:
+                    return hint + " (Enter=apply, Esc=cancel)"
+
             special_hint = ""
             if special := self.current_field.special_chars:
                 special_hint = f" [{' / '.join(sorted(special))}]"
@@ -218,7 +229,12 @@ class InputHandler:
                 func_hint = self.current_field.special_hint_func(self.app_context)
                 special_hint += f"({func_hint})"
 
-            hint += f": {self.current_field.name}: {self.input}_{special_hint} [ESC=cancel]"
+            if self._is_tag_input():
+                special_hint += " (Tab=complete tag)"
+            elif self._is_idx_input() and not self.input:
+                special_hint += " (type #tag)"
+
+            hint += f": {self.current_field.name}: {escape(self.input)}_{special_hint} [ESC=cancel]"
             if self.cursor is not None:
                 hint += " [↑↓ move, space select]"
             return hint
@@ -237,10 +253,11 @@ class InputHandler:
         if self.input is not None:
             if self._handle_cursor_key(key):
                 return
+            tag_submitted = self._is_tag_input() and key == "<enter>"
             completed = self._handle_input(key)
             if completed:
                 self.cursor = None
-                self._try_execute()
+                self._try_execute(preview_tag=tag_submitted)
             elif self.current_field and self.current_field.name == "idx":
                 self.current_index = parse_idx_notation(self.input or "")
             return
@@ -260,8 +277,11 @@ class InputHandler:
     def _is_idx_input(self) -> bool:
         return self.input is not None and self.current_field is not None and self.current_field.name == "idx"
 
+    def _is_tag_input(self) -> bool:
+        return self._is_idx_input() and (self.input or "").startswith("#")
+
     def _move_cursor(self, key: Arrow) -> None:
-        if key not in (Arrow.UP, Arrow.DOWN) or not self._is_idx_input():
+        if key not in (Arrow.UP, Arrow.DOWN) or not self._is_idx_input() or self._is_tag_input():
             return
 
         rows = self.app_context.changes.visible_count()
@@ -302,7 +322,7 @@ class InputHandler:
         self.current_index = parse_idx_notation(self.input)
         return True
 
-    def _try_execute(self) -> None:
+    def _try_execute(self, preview_tag: bool = False) -> None:
         """Execute action if all fields collected, otherwise prompt for the next field."""
         if not self.sequence:
             return
@@ -326,12 +346,17 @@ class InputHandler:
             self.current_field = required_field
             return
 
+        if preview_tag:
+            self.input = ""
+            self.current_field = TAG_PREVIEW_FIELD
+            return
+
         action.action(self.app_context, self.context)
         self.reset()
 
     def _prefill_for_field(self, action: LeafAction, field: InputField) -> str | None:
         if action.action is comment_edit_last and field.name == "text":
-            idx = parse_idx_notation(self.context["idx"])
+            idx = action_index(self.context)
 
             if idx is None or not idx.single():
                 self.app_context.status_msg = f"[red]Invalid idx: {idx}[/red]"
@@ -353,7 +378,7 @@ class InputHandler:
         self.current_field = None
         self.sequence = []
         self.tags_rotation = []
-        self.context = {}
+        self.context = Context()
         self.current_action = None
         self.current_index = None
         self.cursor = None
@@ -361,23 +386,37 @@ class InputHandler:
     def _handle_input(self, key: str) -> bool:
         """Process a key while in input mode. Returns True if the field is now complete."""
         assert self.current_field is not None
+        assert self.input is not None
 
         if key == "<enter>":
-            self.context[self.current_field.name] = self.input or ""
+            if self._is_tag_input():
+                selected = frozenset(
+                    ch.id for ch in self.app_context.changes.get_all() if self.input in ch.tag_comments
+                )
+                if self.input == "#" or not selected:
+                    self.app_context.status_msg = f"[red]No changes with tag: {escape(self.input)}[/red]"
+                    return False
+                self.context.selected_index = Index(frozenset(), change_ids=selected)
+                self.app_context.status_msg = ""
+            self.context[self.current_field.name] = self.input
             self.input = None
             self.current_field = None
+            self.tags_rotation = []
             return True
+
+        if self.current_field is TAG_PREVIEW_FIELD:
+            return False
 
         if key == "<bs>":
             self.tags_rotation = []
-            self.input = (self.input or "")[:-1]
+            self.input = self.input[:-1]
             return False
 
-        if key == "<tab>" and self.current_field.name == TEXT_FIELD.name and self.input and self.input.startswith("#"):
+        if key == "<tab>" and self.input.startswith("#") and (self._is_idx_input() or self.current_field is TEXT_FIELD):
             if not self.tags_rotation:
-                self.tags_rotation = sorted(
-                    tag for tag in self.app_context.changes.get_all_tags() if tag.startswith(self.input)
-                )
+                changes = self.app_context.changes
+                candidates = changes.get_all_tag_comments() - {"#"} if self._is_idx_input() else changes.get_all_tags()
+                self.tags_rotation = sorted(tag for tag in candidates if tag.startswith(self.input))
             else:
                 self.tags_rotation = [*self.tags_rotation[1:], self.tags_rotation[0]]
 
@@ -387,6 +426,17 @@ class InputHandler:
             return False
 
         if key == "<tab>" and self.current_field.name == MESSAGE_FIELD.name:
+            return False
+
+        if self._is_idx_input() and key == "#" and not self.input:
+            self.input = key
+            self.cursor = None
+            return False
+
+        if self._is_tag_input():
+            if len(key) == 1:
+                self.tags_rotation = []
+                self.input += key
             return False
 
         if key in self.current_field.special_chars:
@@ -399,12 +449,13 @@ class InputHandler:
             return False
 
         self.tags_rotation = []
-        self.input = (self.input or "") + key
-
-        if self.current_field.name == "idx":
-            self.current_index = parse_idx_notation(self.input or "")
-
+        self.input += key
         return False
+
+    def selected_change_ids(self) -> frozenset[ChangeIdentifier]:
+        if self.context.selected_index is None:
+            return frozenset()
+        return self.context.selected_index.change_ids
 
     def selected_rows(self) -> frozenset[int]:
         if not self.current_index:

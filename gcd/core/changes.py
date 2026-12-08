@@ -52,6 +52,9 @@ class Changes:
     def visible_count(self) -> int:
         return len(self._index_map)
 
+    def visible_ids(self) -> frozenset[ChangeIdentifier]:
+        return frozenset(self._index_map)
+
     def append(self, ch: TrackedChange) -> None:
         self._changes.append(ch)
         self._list_dirty = True
@@ -101,6 +104,9 @@ class Changes:
 
     def get_all_tags(self) -> set[str]:
         return set(ch.tags for ch in self._changes if ch.tags)
+
+    def get_all_tag_comments(self) -> set[str]:
+        return {tag for ch in self._changes for tag in ch.tag_comments}
 
     def get_all_per_tag(self) -> dict[str, list[TrackedChange]]:
         per_tag = {"no tags": []}

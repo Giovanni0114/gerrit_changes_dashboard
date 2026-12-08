@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, Iterable
 
-from gcd.core.models import AppContext, Index
+from gcd.core.models import AppContext, Context, Index
 
 if TYPE_CHECKING:
     from .input_engine import LeafAction
@@ -71,6 +71,10 @@ def format_idx_notation(values: Iterable[int]) -> str:
         parts.append(str(lo) if lo == value else f"{lo}-{value}")
         start = i + 1
     return ",".join(parts)
+
+
+def action_index(ctx: Context) -> Index | None:
+    return ctx.selected_index or parse_idx_notation(ctx["idx"])
 
 
 def instances_hint(app_ctx: AppContext) -> str:
