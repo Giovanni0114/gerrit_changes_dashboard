@@ -19,6 +19,8 @@ from gcd.core.models import ApprovalEntry, TrackedChange
 from gcd.core.ssh import SSHCommunication, SshResult
 from gcd.tui import app as app_module
 
+pytestmark = pytest.mark.usefixtures("live_runtime")
+
 
 class FailIfCalledGerrit:
     def query_change(self, instance, change_id):
@@ -189,7 +191,7 @@ def test_empty_board_json_is_empty_array(config, capsys):
     assert json.loads(capsys.readouterr().out) == []
 
 
-def test_tables_follow_instance_first_appearance_and_row_order(config):
+def test_table_keeps_tracking_order_when_tui_is_unavailable(config, live_runtime):
     _track(
         config,
         {"number": 1, "instance": "staging"},
@@ -207,8 +209,41 @@ def test_tables_follow_instance_first_appearance_and_row_order(config):
     assert run(config, _args(), console=console) == 0
 
     text = output.getvalue()
-    assert text.index("staging") < text.index("prod")
-    assert text.index("first") < text.index("third")
+    assert "Index" in text and "Instance" in text
+    rows = [line.split("│")[1].strip() for line in text.splitlines() if line.startswith("│")]
+    assert rows == ["—", "—", "—"]
+    assert text.index("first") < text.index("second") < text.index("third")
+
+
+def test_table_sorts_by_live_tui_index_across_instances_then_unassigned(config, live_runtime):
+    changes = [
+        TrackedChange(10, "prod", subject="Hidden"),
+        TrackedChange(42, "prod", subject="Second assigned"),
+        TrackedChange(42, "staging", subject="First assigned"),
+        TrackedChange(17, "staging", subject="Third assigned"),
+        TrackedChange(18, "prod", subject="Newly tracked"),
+    ]
+    _track(config, *({"instance": change.instance, "number": change.number} for change in changes))
+    _cache(config, *changes)
+    console, output = _console()
+
+    with LiveBoard(config.changes_path) as owner:
+        owner.publish(
+            tuple(
+                json.dumps({"instance": change.instance, "number": change.number}).encode()
+                for change in (changes[2], changes[1], changes[2], changes[3])
+            )
+        )
+        assert run(config, _args(), comm=FailIfCalledGerrit(), console=console) == 0
+
+    rows = [line.split("│")[1:-1] for line in output.getvalue().splitlines() if line.startswith("│")]
+    assert [tuple(cell.strip() for cell in row[:3]) for row in rows] == [
+        ("#1, #3", "staging", "42"),
+        ("#2", "prod", "42"),
+        ("#4", "staging", "17"),
+        ("—", "prod", "10"),
+        ("—", "prod", "18"),
+    ]
 
 
 def test_cached_json_uses_normalized_schema(config, capsys):
@@ -616,9 +651,26 @@ def test_cli_help_lists_board_subcommands(
 
 @pytest.fixture
 def active_row(config, live_runtime):
-    record = {"number": 42, "instance": "staging", "project": None, "subject": None, "comments": ["#review"]}
+    record = {
+        "number": 42,
+        "instance": "staging",
+        "project": "team/dashboard",
+        "subject": "[green]Keep markup literal[/green]",
+        "owner": {"name": "Jane Doe", "email": "jane@example.com"},
+        "url": "https://example.com/c/42",
+        "current_revision": "abc123",
+        "current_patchset_number": 5,
+        "submitted": False,
+        "abandoned": False,
+        "is_wip": True,
+        "comments": ["#review", "First line\nSecond line"],
+        "approvals": [
+            {"label": "Code-Review", "value": "2", "by": "Jane Reviewer"},
+            {"label": "Verified", "value": "-1", "by": "CI"},
+        ],
+    }
     with LiveBoard(config.changes_path) as owner:
-        owner.publish((json.dumps(record).encode(),))
+        owner.publish((b'{"number":91,"instance":"prod"}', json.dumps(record).encode()))
         yield record
 
 
@@ -639,21 +691,84 @@ def test_live_board_row_json_uses_active_board(config_path, active_row, monkeypa
     monkeypatch.setattr(board, "Changes", fail)
     monkeypatch.setattr(board, "SshCache", fail)
     monkeypatch.setattr(SSHCommunication, "execute_ssh_request", fail)
-    assert _run_cli(monkeypatch, f"--config={custom}", "board", "#1", "--json") == 0
+    assert _run_cli(monkeypatch, f"--config={custom}", "board", "#2", "--json") == 0
     out, err = capsys.readouterr()
     assert json.loads(out) == [active_row]
     assert not err
 
 
-def test_live_board_row_table(config_path, active_row, monkeypatch, capsys):
+def test_live_board_row_details(config_path, active_row, monkeypatch, capsys):
     custom = config_path.with_name("board")
     config_path.rename(custom)
     monkeypatch.chdir(custom.parent)
-    assert _run_cli(monkeypatch, "--conf", "board", "board", "#1") == 0
+    assert _run_cli(monkeypatch, "--conf", "board", "board", "#2") == 0
     out, err = capsys.readouterr()
-    assert "staging" in out and "42" in out
-    assert "#review" in out
+    panel_headers = [line for line in out.splitlines() if line.startswith("╭")]
+    assert len(panel_headers) == 3
+    for header, title in zip(panel_headers, ("Change details", "Tracked comments", "Approvals"), strict=True):
+        assert title in header
+    for value in (
+        "Change details",
+        "Index: #2",
+        "Change: 42",
+        "Instance: staging",
+        "Patch set: 5",
+        "Revision: abc123",
+        "[green]Keep markup literal[/green]",
+        "team/dashboard",
+        "Jane Doe",
+        "jane@example.com",
+        "https://example.com/c/42",
+        "Status: Open",
+        "Work in progress: Yes",
+        "#review",
+        "First line",
+        "Second line",
+        "Code-Review: 2 (Jane Reviewer)",
+        "Verified: -1 (CI)",
+    ):
+        assert value in out
     assert not err
+
+
+def test_live_board_details_link_and_color_votes(config, active_row):
+    output = StringIO()
+    console = Console(file=output, force_terminal=True, color_system="standard", width=78)
+    args = argparse.Namespace(row_index=2, json=False)
+
+    assert run(config, args, console=console) == 0
+
+    rendered = output.getvalue()
+    assert ";https://example.com/c/42\x1b\\" in rendered
+    assert "\x1b[32m2\x1b[0m" in rendered
+    assert "\x1b[31m-1\x1b[0m" in rendered
+
+
+def test_live_board_row_copies_gerrit_number(config_path, active_row, tmp_path, monkeypatch, capsys):
+    helper = tmp_path / "wl-copy"
+    clipboard = tmp_path / "clipboard"
+    helper.write_text('#!/bin/sh\n/bin/cat > "$TEST_CLIPBOARD"\n')
+    helper.chmod(0o700)
+    monkeypatch.setenv("WAYLAND_DISPLAY", "test-display")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("TEST_CLIPBOARD", str(clipboard))
+
+    assert _run_cli(monkeypatch, "-c", str(config_path), "board", "#2", "-s", "--json") == 0
+    out, err = capsys.readouterr()
+    assert json.loads(out) == [active_row]
+    assert not err
+    assert clipboard.read_bytes() == b"42"
+
+
+def test_live_board_row_clipboard_failure_preserves_details(config_path, active_row, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.delenv("DISPLAY", raising=False)
+
+    assert _run_cli(monkeypatch, "-c", str(config_path), "board", "#2", "-s") == 1
+    out, err = capsys.readouterr()
+    assert "Change: 42" in out
+    assert "clipboard" in err
 
 
 @pytest.mark.parametrize(

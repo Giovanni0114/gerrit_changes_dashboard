@@ -103,14 +103,21 @@ def _truncate_project(path: str, width: int = PROJECT_WIDTH) -> str:
     return "..." + last[len(last) - tail_len :]
 
 
-def render_table(console: Console, instance_name: str, changes: list[dict], *, include_comments: bool = False) -> None:
+def render_table(
+    console: Console,
+    instance_name: str,
+    changes: list[dict],
+    *,
+    show_board_columns: bool = False,
+) -> None:
     table = Table(title=instance_name, title_style="bold white reverse", expand=True)
+    if show_board_columns:
+        table.add_column("Index", style="dim")
+        table.add_column("Instance", no_wrap=True)
     table.add_column("Number", style="magenta", no_wrap=True)
     table.add_column("Project", max_width=PROJECT_WIDTH, no_wrap=True)
     table.add_column("Subject", ratio=1)
     table.add_column("Owner", no_wrap=True, max_width=25)
-    if include_comments:
-        table.add_column("Comments")
 
     for change in changes:
         number = str(change.get("number", "?"))
@@ -122,8 +129,9 @@ def render_table(console: Console, instance_name: str, changes: list[dict], *, i
             Text(change.get("subject", "")),
             _owner_name(change),
         ]
-        if include_comments:
-            cells.append(Text("\n".join(change.get("comments", []))))
+        if show_board_columns:
+            indices = ", ".join(f"#{index}" for index in change["indices"])
+            cells[:0] = [Text(indices or "—"), Text(change["instance"])]
         table.add_row(*cells)
 
     console.print(table)

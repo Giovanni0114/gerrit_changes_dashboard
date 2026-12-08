@@ -10,6 +10,8 @@ from pathlib import Path
 from threading import Event, Lock, Thread
 from time import monotonic
 
+from gcd.core.models import ChangeIdentifier
+
 _IO_TIMEOUT = 1.0
 _REQUEST_TIMEOUT = 0.25
 _MAX_REQUEST = 8192
@@ -69,7 +71,7 @@ def _set_deadline(connection: socket.socket, deadline: float) -> None:
     connection.settimeout(remaining)
 
 
-def _read_request(connection: socket.socket) -> int:
+def _read_request(connection: socket.socket) -> int | None:
     deadline = monotonic() + _REQUEST_TIMEOUT
     request = bytearray()
     while len(request) < _MAX_REQUEST:
@@ -78,8 +80,12 @@ def _read_request(connection: socket.socket) -> int:
         if not chunk:
             break
         request.extend(chunk)
-        if request.endswith(b"\n") and request[:-1].isdigit():
-            return int(request[:-1])
+        if request.endswith(b"\n"):
+            if request == b"rows\n":
+                return None
+            if request[:-1].isdigit():
+                return int(request[:-1])
+            break
     raise ValueError("invalid row request")
 
 
@@ -127,11 +133,13 @@ class LiveBoard:
         with self._snapshot_lock:
             self._rows = rows
 
-    def _reply(self, index: int) -> bytes:
+    def _reply(self, index: int | None) -> bytes:
         with self._snapshot_lock:
             rows = self._rows
         if rows is None:
             return b'{"error":"The TUI dashboard is not displayed"}'
+        if index is None:
+            return b'{"rows":[' + b",".join(rows) + b"]}"
         if not 1 <= index <= len(rows):
             return json.dumps({"error": f"Row #{index} is not assigned in the TUI"}).encode()
         return b'{"record":' + rows[index - 1] + b"}"
@@ -152,7 +160,7 @@ class LiveBoard:
                     continue
 
 
-def lookup_row(changes_path: Path, index: int) -> dict:
+def _request(changes_path: Path, request: bytes) -> dict:
     try:
         endpoint, _ = _endpoint_paths(changes_path.resolve())
     except (OSError, RuntimeError) as exc:
@@ -164,7 +172,8 @@ def lookup_row(changes_path: Path, index: int) -> dict:
             _set_deadline(connection, deadline)
             connection.connect(str(endpoint))
             _set_deadline(connection, deadline)
-            connection.sendall(f"{index}\n".encode())
+            connection.sendall(request)
+            connection.shutdown(socket.SHUT_WR)
             reply = bytearray()
             while True:
                 _set_deadline(connection, deadline)
@@ -184,8 +193,30 @@ def lookup_row(changes_path: Path, index: int) -> dict:
     except (ValueError, UnicodeError) as exc:
         raise LiveBoardError("Invalid reply from the live TUI") from exc
     if isinstance(response, dict):
-        if isinstance(record := response.get("record"), dict):
-            return record
         if isinstance(error := response.get("error"), str):
             raise LiveBoardError(error)
+        return response
     raise LiveBoardError("Invalid reply from the live TUI")
+
+
+def lookup_row(changes_path: Path, index: int) -> dict:
+    response = _request(changes_path, f"{index}\n".encode())
+    if isinstance(record := response.get("record"), dict):
+        return record
+    raise LiveBoardError("Invalid row reply from the live TUI")
+
+
+def lookup_row_assignments(changes_path: Path) -> dict[ChangeIdentifier, list[int]]:
+    rows = _request(changes_path, b"rows\n").get("rows")
+    if not isinstance(rows, list):
+        raise LiveBoardError("Invalid row assignments from the live TUI")
+
+    assignments: dict[ChangeIdentifier, list[int]] = {}
+    for index, record in enumerate(rows, 1):
+        if not isinstance(record, dict):
+            raise LiveBoardError("Invalid row in the live TUI snapshot")
+        number, instance = record.get("number"), record.get("instance")
+        if type(number) is not int or not isinstance(instance, str):
+            raise LiveBoardError("Invalid change identity in the live TUI snapshot")
+        assignments.setdefault(ChangeIdentifier(number, instance), []).append(index)
+    return assignments
