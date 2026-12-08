@@ -118,6 +118,8 @@ def render_table(
     table.add_column("Project", max_width=PROJECT_WIDTH, no_wrap=True)
     table.add_column("Subject", ratio=1)
     table.add_column("Owner", no_wrap=True, max_width=25)
+    if show_board_columns:
+        table.add_column("CI", justify="right", width=2)
 
     for change in changes:
         number = str(change.get("number", "?"))
@@ -132,6 +134,8 @@ def render_table(
         if show_board_columns:
             indices = ", ".join(f"#{index}" for index in change["indices"])
             cells[:0] = [Text(indices or "—"), Text(change["instance"])]
+            count = change.get("ci_running_jobs")
+            cells.append("" if count is None else str(count) if count < 100 else "…")
         table.add_row(*cells)
 
     console.print(table)

@@ -517,10 +517,10 @@ class App:
     # --- Display methods ---
 
     def make_tables(self) -> tuple[list[Table], list[ChangeIdentifier]]:
-        tables, rows = self._make_tables_with_rows()
+        tables, rows, _ = self._make_tables_with_rows()
         return tables, [ch.id for ch in rows]
 
-    def _make_tables_with_rows(self) -> tuple[list[Table], list[TrackedChange]]:
+    def _make_tables_with_rows(self) -> tuple[list[Table], list[TrackedChange], list[int | None]]:
         # Take the grouping and row data at the same point in the refresh.
         # Copy comments too, since background plugins may append to them.
         with self._refresh_lock:
@@ -536,6 +536,7 @@ class App:
         cursor_row = self.input.cursor
         tables = []
         rows = []
+        row_counts = []
         for title, changes in sections:
             section_counts = None
             if ci_instances:
@@ -559,7 +560,8 @@ class App:
                 )
             )
             rows.extend(changes)
-        return tables, rows
+            row_counts.extend((section_counts or {}).get(ch.id) for ch in changes)
+        return tables, rows, row_counts
 
     def _table_sections(self) -> list[tuple[str | None, list[TrackedChange]]]:
         changes = self.changes.get_all()
@@ -589,7 +591,7 @@ class App:
         """Build the display layout (header, optional prompt, table with hints in caption)."""
         header = build_header()
 
-        tables, rows = self._make_tables_with_rows()
+        tables, rows, row_counts = self._make_tables_with_rows()
 
         footer = build_footer(
             self.config,
@@ -601,7 +603,10 @@ class App:
 
         self.changes.set_map([ch.id for ch in rows])
         if self._live_board is not None:
-            self._pending_live_rows = tuple(json.dumps(board_record(ch)).encode() for ch in rows)
+            self._pending_live_rows = tuple(
+                json.dumps(board_record(ch, ci_running_jobs=count)).encode()
+                for ch, count in zip(rows, row_counts, strict=True)
+            )
 
         if prompt_msg is None:
             prompt_msg = self.input.prompt()
