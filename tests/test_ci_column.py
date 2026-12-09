@@ -1,10 +1,15 @@
+import argparse
+import json
+from io import StringIO
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 from helpers import add
 from pymongo.errors import ConnectionFailure
+from rich.console import Console
 
+from gcd.cli import board
 from gcd.core.live_board import LiveBoard, lookup_row
 from gcd.tui.app import App
 
@@ -29,6 +34,7 @@ def test_ci_column_counts_running_and_failed_jobs_on_the_current_gerrit_patchset
     app: App,
     config_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
     passed: int | None,
     running: int | None,
     failed: int | None,
@@ -50,8 +56,18 @@ def test_ci_column_counts_running_and_failed_jobs_on_the_current_gerrit_patchset
     if running is None:
         aggregate.side_effect = ConnectionFailure("MongoDB unavailable")
     else:
+        jobs = (
+            [
+                {"name": "unit-tests", "outcome": "passed"},
+                {"name": "integration", "outcome": "running"},
+                {"name": "[red]packaging", "outcome": "failed"},
+                {"name": "unknown-result", "outcome": None},
+            ]
+            if passed == 3
+            else []
+        )
         aggregate.return_value.__enter__.return_value = (
-            [{"_id": 123, "passed": passed, "running": running, "failed": failed}] if passed else []
+            [{"_id": 123, "passed": passed, "running": running, "failed": failed, "jobs": jobs}] if passed else []
         )
     mongo_client = MagicMock(return_value=client)
     monkeypatch.setattr("pymongo.MongoClient", mongo_client)
@@ -71,6 +87,23 @@ def test_ci_column_counts_running_and_failed_jobs_on_the_current_gerrit_patchset
         assert record["ci_running_jobs"] == running
         assert record.get("ci_failed_jobs") == failed
 
+        output = StringIO()
+        args = argparse.Namespace(row_index=1, json=False)
+        assert board.run(app.config, args, console=Console(file=output, width=100)) == 0
+        rendered = output.getvalue()
+        if passed == 3:
+            assert any("CI jobs" in line for line in rendered.splitlines() if line.startswith("╭"))
+            headings = next(line for line in rendered.splitlines() if "Good jobs" in line)
+            assert headings.index("Good jobs") < headings.index("Running jobs") < headings.index("Failed jobs")
+            job_row = next(line for line in rendered.splitlines() if "unit-tests" in line)
+            assert job_row.index("unit-tests") < job_row.index("integration") < job_row.index("[red]packaging")
+            assert "unknown-result" not in rendered
+            args.json = True
+            assert board.run(app.config, args) == 0
+            assert "ci_job_names" not in json.loads(capsys.readouterr().out)[0]
+        else:
+            assert not any("CI jobs" in line for line in rendered.splitlines() if line.startswith("╭"))
+
     assert str(next(iter(tables[0].columns[3].cells))) == "Updated subject"
     ci_column = tables[0].columns[-1]
     assert ci_column.header == "CI"
@@ -89,6 +122,7 @@ def test_ci_column_counts_running_and_failed_jobs_on_the_current_gerrit_patchset
         {
             "$group": {
                 "_id": {"change": "$changenumber", "job": {"$ifNull": ["$job_name", "$_id"]}},
+                "job_name": {"$first": "$job_name"},
                 "job_status": {"$first": "$job_status"},
                 "log_categories": {"$first": {"$ifNull": ["$logs.category", []]}},
             }
