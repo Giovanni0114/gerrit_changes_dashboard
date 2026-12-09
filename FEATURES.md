@@ -1,3 +1,12 @@
+## Generate shell completion for `gcd`
+
+Run `gcd completion zsh` or `gcd completion bash` to print a Tab completion
+script generated from the CLI parser.
+
+Full spec in `spec/features/034-shell-completion/spec.md`.
+
+---
+
 ## Show running CI jobs on the dashboard
 
 Configure `ci_mongodb_uri` for a Gerrit instance to show a far-right `CI`
