@@ -11,4 +11,5 @@
 | 1 passed, 99 running, and 100 failed jobs | Show `1/99/…`; the first count is green and the last is red. |
 | MongoDB query fails | Leave CI blank; Gerrit data is still refreshed. |
 | CLI reads live CI counts | Show matching counts in the table, single-change detail, and JSON; preserve zero and use `null` in JSON for unavailable or mismatched patchsets. |
+| Single-change detail has job names in its live snapshot | List latest-build names in the three `CI jobs` columns, grouped by outcome and sorted within each column. Hide the panel if the snapshot has no names, including older snapshots that only supply counts. |
 | CLI reloads without a TUI | Query configured CI sources using refreshed Gerrit patchsets; leave the count unavailable on CI failure without failing the Gerrit listing. |

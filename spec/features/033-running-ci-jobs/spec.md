@@ -26,8 +26,12 @@ rendering continue if MongoDB is unavailable.
 `gcd board` displays a compact `CI` column with the same counts and formatting.
 It reads the latest live TUI snapshot and uses counts only when the instance,
 change number, and current patchset match. `gcd board '#N'` displays the full
-counts in Change details, using the selected TUI row's snapshot. Both JSON
-forms expose `ci_passed_jobs`, `ci_running_jobs`, and `ci_failed_jobs` as
+counts in Change details, using the selected TUI row's snapshot. When that
+snapshot has job names, a separate `CI jobs` panel below Approvals lists them
+alphabetically in three columns: `Good jobs` (green), `Running jobs` (default
+color), and `Failed jobs` (red). The names use the same patchset, retry, and
+outcome selection as the counts. Hide the panel if there are no names to show.
+Both JSON forms expose `ci_passed_jobs`, `ci_running_jobs`, and `ci_failed_jobs` as
 integers or `null` when unavailable. A live snapshot from an older dashboard
 can still supply its known counts; show `—` for any missing count in that case.
 
