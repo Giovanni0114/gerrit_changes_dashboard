@@ -1,7 +1,8 @@
+from gcd.core.ci_jobs import CiJobCounts
 from gcd.core.models import TrackedChange
 
 
-def board_record(ch: TrackedChange, error: str | None = None, *, ci_running_jobs: int | None = None) -> dict:
+def board_record(ch: TrackedChange, error: str | None = None, *, ci_counts: CiJobCounts | None = None) -> dict:
     result = {
         "number": ch.number,
         "instance": ch.instance,
@@ -15,7 +16,9 @@ def board_record(ch: TrackedChange, error: str | None = None, *, ci_running_jobs
         "abandoned": ch.abandoned,
         "is_wip": ch.is_wip,
         "comments": ch.comments,
-        "ci_running_jobs": ci_running_jobs,
+        "ci_passed_jobs": ci_counts.passed if ci_counts is not None else None,
+        "ci_running_jobs": ci_counts.running if ci_counts is not None else None,
+        "ci_failed_jobs": ci_counts.failed if ci_counts is not None else None,
         "approvals": [
             {"label": approval.label, "value": approval.value, "by": approval.by} for approval in ch.approvals
         ],

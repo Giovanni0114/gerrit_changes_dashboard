@@ -19,7 +19,7 @@ from rich.table import Table
 from gcd.core.board_record import board_record
 from gcd.core.cache import SshCache
 from gcd.core.changes import Changes
-from gcd.core.ci_jobs import running_job_counts
+from gcd.core.ci_jobs import CiJobCounts, ci_job_counts
 from gcd.core.config import AppConfig, Layout
 from gcd.core.gerrit import GerritCommunication
 from gcd.core.live_board import LiveBoard, LiveBoardError
@@ -142,7 +142,7 @@ class App:
         self.refresh_done.set()
         self.refresh_pending: bool = False
         self._refresh_lock = Lock()
-        self._ci_counts: dict[tuple[GerritInstance, int, int], int] = {}
+        self._ci_counts: dict[tuple[GerritInstance, int, int], CiJobCounts] = {}
         self.seconds_since_refresh: float = 0.0
         self.seconds_since_config_poll: float = 0.0
         self.pending_editor: EditorTarget | None = None
@@ -520,7 +520,7 @@ class App:
         tables, rows, _ = self._make_tables_with_rows()
         return tables, [ch.id for ch in rows]
 
-    def _make_tables_with_rows(self) -> tuple[list[Table], list[TrackedChange], list[int | None]]:
+    def _make_tables_with_rows(self) -> tuple[list[Table], list[TrackedChange], list[CiJobCounts | None]]:
         # Take the grouping and row data at the same point in the refresh.
         # Copy comments too, since background plugins may append to them.
         with self._refresh_lock:
@@ -604,7 +604,7 @@ class App:
         self.changes.set_map([ch.id for ch in rows])
         if self._live_board is not None:
             self._pending_live_rows = tuple(
-                json.dumps(board_record(ch, ci_running_jobs=count)).encode()
+                json.dumps(board_record(ch, ci_counts=count)).encode()
                 for ch, count in zip(rows, row_counts, strict=True)
             )
 
@@ -928,7 +928,7 @@ class App:
         counts = {}
         for instance in instances:
             current = patchsets[instance.name]
-            for number, count in running_job_counts(instance, current).items():
+            for number, count in ci_job_counts(instance, current).items():
                 counts[instance, number, current[number]] = count
 
         with self._refresh_lock:

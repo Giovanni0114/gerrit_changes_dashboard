@@ -46,7 +46,7 @@ Or specify a custom config file:
 gcd --config /path/to/custom/config.toml
 ```
 
-### Running CI jobs
+### CI job counts
 
 Add a MongoDB URI to the Gerrit instance that owns the CI reports:
 
@@ -56,10 +56,16 @@ Add a MongoDB URI to the Gerrit instance that owns the CI reports:
 ci_mongodb_uri = "mongodb://reports.example.com"
 ```
 
-The rightmost **CI** column counts `RUNNING` jobs for the current Gerrit
-patchset. It shows `0` when no jobs are running, `…` for 100 or more, and a
-blank cell when the count is unavailable. If no instance has a URI, the column
-is hidden.
+The **CI** column shows `passed/running/failed` for the current Gerrit patchset,
+with passes in green and failures in red. Only the newest build of each job is
+counted. A completed build with an `error` log entry counts as failed; a
+completed build with a `success` entry and no `error` counts as passed. Counts
+of 100 or more appear as `…`; the cell is blank when
+CI data is unavailable. If no instance has a URI, the dashboard hides the column.
+
+`gcd board` reads these counts from the live dashboard. `gcd board --reload`
+queries MongoDB directly. Board JSON exposes `ci_passed_jobs`,
+`ci_running_jobs`, and `ci_failed_jobs` as full counts, or `null` when unavailable.
 
 ### File locations
 

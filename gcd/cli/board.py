@@ -15,7 +15,7 @@ from gcd.cli.query import render_table
 from gcd.core.board_record import board_record
 from gcd.core.cache import SshCache
 from gcd.core.changes import Changes
-from gcd.core.ci_jobs import running_job_counts
+from gcd.core.ci_jobs import ci_job_counts
 from gcd.core.config import AppConfig
 from gcd.core.gerrit import GerritCommunication, GerritQueryError
 from gcd.core.live_board import LiveBoardError, lookup_row, lookup_rows
@@ -157,9 +157,11 @@ def _render_details(console: Console, index: int, record: dict) -> None:
         ("Work in progress", "Yes" if record.get("is_wip") else "No"),
         ("Patch set", record.get("current_patchset_number")),
         ("Revision", record.get("current_revision")),
+        ("Passed CI jobs", record.get("ci_passed_jobs")),
         ("Running CI jobs", record.get("ci_running_jobs")),
+        ("Failed CI jobs", record.get("ci_failed_jobs")),
     )
-    styles = {"Change": "bold magenta", "Status": status_style}
+    styles = {"Change": "bold magenta", "Status": status_style, "Passed CI jobs": "green", "Failed CI jobs": "red"}
     if url := record.get("url"):
         styles["URL"] = Style(color="cyan", underline=True, link=url)
     metadata = [
@@ -224,22 +226,28 @@ def _refresh_ci(config: AppConfig, changes: list[TrackedChange], records: list[d
             patchsets.setdefault(instance, {})[ch.number] = ch.current_patchset_number
             eligible.append((instance, record))
 
-    counts = {instance: running_job_counts(instance, numbers) for instance, numbers in patchsets.items()}
+    counts = {instance: ci_job_counts(instance, numbers) for instance, numbers in patchsets.items()}
     for instance, record in eligible:
         number = record["number"]
-        if patchsets[instance][number] == record["current_patchset_number"]:
-            record["ci_running_jobs"] = counts[instance].get(number)
+        if patchsets[instance][number] == record["current_patchset_number"] and (count := counts[instance].get(number)):
+            record["ci_passed_jobs"] = count.passed
+            record["ci_running_jobs"] = count.running
+            record["ci_failed_jobs"] = count.failed
 
 
 def _use_live_ci(changes: list[TrackedChange], records: list[dict], live_rows: list[dict]) -> None:
-    counts = {
-        (row["instance"], row["number"], row["current_patchset_number"]): row["ci_running_jobs"]
+    rows_by_patchset = {
+        (row["instance"], row["number"], row["current_patchset_number"]): row
         for row in live_rows
-        if row.get("current_patchset_number") is not None and row.get("ci_running_jobs") is not None
+        if row.get("current_patchset_number") is not None
     }
     for ch, record in zip(changes, records, strict=True):
         if not (ch.disabled or ch.deleted):
-            record["ci_running_jobs"] = counts.get((ch.instance, ch.number, ch.current_patchset_number))
+            row = rows_by_patchset.get((ch.instance, ch.number, ch.current_patchset_number))
+            if row is not None:
+                record["ci_passed_jobs"] = row.get("ci_passed_jobs")
+                record["ci_running_jobs"] = row.get("ci_running_jobs")
+                record["ci_failed_jobs"] = row.get("ci_failed_jobs")
 
 
 def _reload(
@@ -298,7 +306,9 @@ def run(
         except LiveBoardError as exc:
             print(f"gcd board #{index}: {exc}", file=sys.stderr)
             return 1
+        record.setdefault("ci_passed_jobs", None)
         record.setdefault("ci_running_jobs", None)
+        record.setdefault("ci_failed_jobs", None)
         if args.json:
             print(json.dumps([record], indent=2))
         else:

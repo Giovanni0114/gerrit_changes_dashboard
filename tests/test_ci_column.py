@@ -15,9 +15,25 @@ def test_ci_column_is_hidden_without_a_mongodb_uri(app: App) -> None:
     assert tables[0].columns[-1].header == "Approvals"
 
 
-@pytest.mark.parametrize(("count", "cell"), [(0, "0"), (2, "2"), (99, "99"), (100, "…"), (None, "")])
-def test_ci_column_counts_running_jobs_on_the_current_gerrit_patchset(
-    app: App, config_path: Path, monkeypatch: pytest.MonkeyPatch, count: int | None, cell: str, live_runtime: Path
+@pytest.mark.parametrize(
+    ("passed", "running", "failed", "cell"),
+    [
+        (0, 0, 0, "0/0/0"),
+        (3, 2, 1, "3/2/1"),
+        (99, 99, 99, "99/99/99"),
+        (100, 100, 100, "…/…/…"),
+        (None, None, None, ""),
+    ],
+)
+def test_ci_column_counts_running_and_failed_jobs_on_the_current_gerrit_patchset(
+    app: App,
+    config_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    passed: int | None,
+    running: int | None,
+    failed: int | None,
+    cell: str,
+    live_runtime: Path,
 ) -> None:
     config_path.write_text(
         config_path.read_text().replace(
@@ -31,10 +47,12 @@ def test_ci_column_counts_running_jobs_on_the_current_gerrit_patchset(
 
     client = MagicMock()
     aggregate = client.__enter__.return_value["test_results"]["gerrit_checks_job_report"].aggregate
-    if count is None:
+    if running is None:
         aggregate.side_effect = ConnectionFailure("MongoDB unavailable")
     else:
-        aggregate.return_value.__enter__.return_value = [{"_id": 123, "count": count}] if count else []
+        aggregate.return_value.__enter__.return_value = (
+            [{"_id": 123, "passed": passed, "running": running, "failed": failed}] if passed else []
+        )
     mongo_client = MagicMock(return_value=client)
     monkeypatch.setattr("pymongo.MongoClient", mongo_client)
 
@@ -48,22 +66,31 @@ def test_ci_column_counts_running_jobs_on_the_current_gerrit_patchset(
         live.console.is_dumb_terminal = False
         app.needs_visual_update = True
         app.visual_update_if_needed(live)
-        assert lookup_row(app.changes.path, 1)["ci_running_jobs"] == count
+        record = lookup_row(app.changes.path, 1)
+        assert record.get("ci_passed_jobs") == passed
+        assert record["ci_running_jobs"] == running
+        assert record.get("ci_failed_jobs") == failed
 
     assert str(next(iter(tables[0].columns[3].cells))) == "Updated subject"
     ci_column = tables[0].columns[-1]
     assert ci_column.header == "CI"
-    assert ci_column.width == 2
+    assert ci_column.width == 8
     assert [str(value) for value in ci_column.cells] == [cell, ""]
+    if cell:
+        green, red = next(iter(ci_column.cells)).spans
+        assert (green.start, green.end, green.style) == (0, cell.index("/"), "green")
+        assert (red.start, red.end, red.style) == (cell.rindex("/") + 1, len(cell), "red")
     assert mongo_client.call_args.args == ("mongodb://reports.example.com",)
-    aggregate.assert_called_once_with(
-        [
-            {
-                "$match": {
-                    "job_status": "RUNNING",
-                    "$or": [{"changenumber": 123, "patchsetnr": {"$in": [7, "7"]}}],
-                }
-            },
-            {"$group": {"_id": "$changenumber", "count": {"$sum": 1}}},
-        ]
-    )
+    aggregate.assert_called_once()
+    pipeline = aggregate.call_args.args[0]
+    assert pipeline[:3] == [
+        {"$match": {"$or": [{"changenumber": 123, "patchsetnr": {"$in": [7, "7"]}}]}},
+        {"$sort": {"job_nr": -1, "updated_on": -1, "_id": -1}},
+        {
+            "$group": {
+                "_id": {"change": "$changenumber", "job": {"$ifNull": ["$job_name", "$_id"]}},
+                "job_status": {"$first": "$job_status"},
+                "log_categories": {"$first": {"$ifNull": ["$logs.category", []]}},
+            }
+        },
+    ]
