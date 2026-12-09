@@ -1090,7 +1090,7 @@ def main() -> None:
     from gcd.core.logs import setup_logging
     from gcd.core.paths import default_config_path
 
-    parser = argparse.ArgumentParser(description="Gerrit Changes Dashboard")
+    parser = argparse.ArgumentParser(prog="gcd", description="Gerrit Changes Dashboard")
     parser.add_argument(
         "-c",
         "--config",
@@ -1131,7 +1131,16 @@ def main() -> None:
     board_parser = subparsers.add_parser("board", help=board.BOARD_HELP)
     board.configure_parser(board_parser, live_row=board.has_row_operand(sys.argv[1:]))
 
+    completion_parser = subparsers.add_parser("completion", help="Generate a shell tab completion script")
+    completion_parser.add_argument("shell", choices=("bash", "zsh"))
+
     args = parser.parse_args()
+    if args.command == "completion":
+        import shtab
+
+        print(shtab.complete(parser, shell=args.shell))
+        sys.exit(0)
+
     board_operation = getattr(args, "board_operation", None)
     row_index = getattr(args, "row_index", None)
     if row_index is not None and args.reload:
