@@ -7,7 +7,10 @@ configured instance during the background refresh. Count only reports whose
 `changenumber` and `patchsetnr` match the change and its current Gerrit
 patchset. A job is running if `job_status` is `RUNNING`; a job is failed if
 `job_status` is `COMPLETED` and at least one log entry has category `error`.
-Count each matching job report only once, regardless of its log entries.
+For each job name on that patchset, use only the highest build number
+(`job_nr`), even if an older build was updated later. Select the newest build
+before checking status, so a newer running or successful build replaces an
+older failure. Count that report only once regardless of its log entries.
 
 Display `running/failed`, with the failed count in red. Show `0/0` for a
 successful query with no matches, and `…` for either count above `99`.
