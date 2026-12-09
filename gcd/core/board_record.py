@@ -23,6 +23,8 @@ def board_record(ch: TrackedChange, error: str | None = None, *, ci_counts: CiJo
             {"label": approval.label, "value": approval.value, "by": approval.by} for approval in ch.approvals
         ],
     }
+    if ci_counts is not None and ci_counts.job_names:
+        result["ci_job_names"] = ci_counts.job_names
     if error is not None:
         result["error"] = error
     return result

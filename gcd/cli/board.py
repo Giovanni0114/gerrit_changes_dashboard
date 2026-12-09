@@ -2,10 +2,12 @@ import argparse
 import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from itertools import zip_longest
 
 from rich.console import Console, Group
 from rich.panel import Panel
 from rich.style import Style
+from rich.table import Table
 from rich.text import Text
 
 from gcd.cli import board_comments
@@ -186,6 +188,17 @@ def _render_details(console: Console, index: int, record: dict) -> None:
         content = Group(*lines) if lines else Text("(none)", style="dim")
         console.print(Panel(content, title=title, title_align="left", border_style="cyan", expand=False))
 
+    if job_names := record.get("ci_job_names"):
+        table = Table(box=None, pad_edge=False)
+        table.add_column("Good jobs", style="green", overflow="fold")
+        table.add_column("Running jobs", overflow="fold")
+        table.add_column("Failed jobs", style="red", overflow="fold")
+        for names in zip_longest(
+            *(job_names.get(outcome, ()) for outcome in ("passed", "running", "failed")), fillvalue=""
+        ):
+            table.add_row(*(Text(name) for name in names))
+        console.print(Panel(table, title="CI jobs", title_align="left", border_style="cyan", expand=False))
+
 
 def _apply_query_result(ch: TrackedChange, data: dict) -> None:
     ch.subject = data.get("subject")
@@ -310,6 +323,7 @@ def run(
         record.setdefault("ci_running_jobs", None)
         record.setdefault("ci_failed_jobs", None)
         if args.json:
+            record.pop("ci_job_names", None)
             print(json.dumps([record], indent=2))
         else:
             _render_details(console or Console(), index, record)
