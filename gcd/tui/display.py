@@ -8,6 +8,8 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from gcd.ci_display import CI_COLUMN_WIDTH, render_ci_counts
+from gcd.core.ci_jobs import CiJobCounts
 from gcd.core.config import AppConfig
 from gcd.core.models import ApprovalEntry, ChangeIdentifier, TrackedChange
 
@@ -135,7 +137,7 @@ def build_table(
     cursor_row: int | None = None,
     *,
     selected_changes: frozenset[ChangeIdentifier] = frozenset(),
-    ci_counts: dict[ChangeIdentifier, int] | None = None,
+    ci_counts: dict[ChangeIdentifier, CiJobCounts] | None = None,
 ) -> Table:
     table = Table(
         expand=True,
@@ -155,7 +157,7 @@ def build_table(
     table.add_column("Comments", no_wrap=False, ratio=40)
     table.add_column("Approvals", no_wrap=False, ratio=35)
     if ci_counts is not None:
-        table.add_column("CI", justify="right", no_wrap=True, width=2)
+        table.add_column("CI", justify="right", no_wrap=True, width=CI_COLUMN_WIDTH)
 
     selected = selected_rows or frozenset()
     for idx, ch in enumerate(changes, index_start_at):
@@ -248,9 +250,8 @@ def build_table(
 
         elements.append(approvals_text)
         if ci_counts is not None:
-            count = ci_counts.get(ch.id)
-            ci_text = "" if count is None else str(count)
-            elements.append(Text("…" if len(ci_text) > 2 else ci_text))
+            counts = ci_counts.get(ch.id)
+            elements.append(render_ci_counts(counts.passed, counts.running, counts.failed) if counts else Text())
         table.add_row(*elements, style=styles["row"])
 
     return table

@@ -14,6 +14,7 @@ from gcd.cli import board
 from gcd.cli.board import run
 from gcd.cli.query import render_table
 from gcd.core.cache import SshCache
+from gcd.core.ci_jobs import CiJobCounts
 from gcd.core.live_board import LiveBoard
 from gcd.core.models import ApprovalEntry, TrackedChange
 from gcd.core.ssh import SSHCommunication, SshResult
@@ -278,6 +279,8 @@ def test_cached_json_uses_normalized_schema(config, capsys):
         "comments",
         "approvals",
         "ci_running_jobs",
+        "ci_passed_jobs",
+        "ci_failed_jobs",
     }
     assert records[0]["ci_running_jobs"] is None
     assert records[0]["comments"] == ["Follow up\nwith reviewer", "#release"]
@@ -303,19 +306,22 @@ def test_board_uses_live_ci_counts_only_for_matching_patchsets(config, capsys):
     with LiveBoard(config.changes_path) as owner:
         owner.publish(
             (
-                b'{"instance":"prod","number":10,"current_patchset_number":3,"ci_running_jobs":0}',
-                b'{"instance":"prod","number":11,"current_patchset_number":2,"ci_running_jobs":4}',
+                b'{"instance":"prod","number":10,"current_patchset_number":3,'
+                b'"ci_passed_jobs":2,"ci_running_jobs":0,"ci_failed_jobs":1}',
+                b'{"instance":"prod","number":11,"current_patchset_number":2,"ci_running_jobs":4,"ci_failed_jobs":2}',
             )
         )
         assert run(config, _args(json_output=True), comm=FailIfCalledGerrit()) == 0
         records = json.loads(capsys.readouterr().out)
         assert [record["ci_running_jobs"] for record in records] == [0, None]
+        assert [record.get("ci_passed_jobs") for record in records] == [2, None]
+        assert [record["ci_failed_jobs"] for record in records] == [1, None]
 
         console, output = _console()
         assert run(config, _args(), comm=FailIfCalledGerrit(), console=console) == 0
         assert "CI" in output.getvalue()
         rows = [line.split("│")[1:-1] for line in output.getvalue().splitlines() if line.startswith("│")]
-        assert [row[-1].strip() for row in rows] == ["0", ""]
+        assert [row[-1].strip() for row in rows] == ["2/0/1", ""]
 
 
 def test_reload_queries_ci_for_the_refreshed_patchset(config_path, monkeypatch, capsys):
@@ -334,11 +340,12 @@ def test_reload_queries_ci_for_the_refreshed_patchset(config_path, monkeypatch, 
     def counts(instance, patchsets):
         assert instance.name == "prod"
         assert patchsets == {10: 4}
-        return {10: 8}
+        return {10: CiJobCounts(passed=5, running=8, failed=3)}
 
-    monkeypatch.setattr(board, "running_job_counts", counts, raising=False)
+    monkeypatch.setattr(board, "ci_job_counts", counts, raising=False)
     assert run(config, _args(json_output=True, reload=True), comm=comm) == 0
-    assert json.loads(capsys.readouterr().out)[0]["ci_running_jobs"] == 8
+    record = json.loads(capsys.readouterr().out)[0]
+    assert (record["ci_passed_jobs"], record["ci_running_jobs"], record["ci_failed_jobs"]) == (5, 8, 3)
 
 
 def test_plain_board_does_not_construct_gerrit(config, monkeypatch):
@@ -707,6 +714,8 @@ def active_row(config, live_runtime):
         "current_revision": "abc123",
         "current_patchset_number": 5,
         "ci_running_jobs": 2,
+        "ci_passed_jobs": 4,
+        "ci_failed_jobs": 1,
         "submitted": False,
         "abandoned": False,
         "is_wip": True,
@@ -761,6 +770,8 @@ def test_live_board_row_details(config_path, active_row, monkeypatch, capsys):
         "Instance: staging",
         "Patch set: 5",
         "Running CI jobs: 2",
+        "Passed CI jobs: 4",
+        "Failed CI jobs: 1",
         "Revision: abc123",
         "[green]Keep markup literal[/green]",
         "team/dashboard",
