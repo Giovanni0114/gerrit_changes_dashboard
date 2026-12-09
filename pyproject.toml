@@ -5,6 +5,7 @@ dependencies = [
     "pymongo>=4.2",
     "rich",
     "requests",
+    "shtab>=1.14.1,<2",
 ]
 readme = "README.md"
 license = "MIT"

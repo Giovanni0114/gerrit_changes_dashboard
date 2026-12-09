@@ -24,6 +24,24 @@ Re-install after pulling changes with `just install` (`uv tool install --reinsta
 
 For development, `uv sync --dev` and run with `uv run gcd`.
 
+### Shell tab completion
+
+In Zsh, run this after your shell's `compinit` setup:
+
+```zsh
+eval "$(gcd completion zsh)"
+```
+
+In Bash:
+
+```bash
+source <(gcd completion bash)
+```
+
+Add the same line to your shell's startup file to enable completion in new
+sessions. The scripts complete commands, subcommands, and flags and can be
+generated before configuring `gcd`.
+
 ## Usage
 
 Generate an example config:
