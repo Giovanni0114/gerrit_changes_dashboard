@@ -23,10 +23,10 @@ from gcd.core.changes import Changes
 from gcd.core.ci_jobs import CiJobCounts, ci_job_counts
 from gcd.core.clipboard import copy_text
 from gcd.core.config import AppConfig, Layout
-from gcd.core.gerrit import GerritCommunication
+from gcd.core.gerrit import GerritCommunication, apply_gerrit_change
 from gcd.core.live_board import LiveBoard, LiveBoardError
 from gcd.core.logs import app_logger
-from gcd.core.models import ApprovalEntry, ChangeIdentifier, CommentQueryResult, GerritInstance, Index, TrackedChange
+from gcd.core.models import ChangeIdentifier, CommentQueryResult, GerritInstance, Index, TrackedChange
 from gcd.core.plugin_manager import PluginManager
 from gcd.core.utils import Arrow, NoEcho
 from gcd.tui.display import (
@@ -81,33 +81,14 @@ def _store_result(
             return
 
         ch.error = None
-        ch.subject = data.get("subject")
-        ch.project = data.get("project")
-        owner = data.get("owner")
-        ch.owner = owner.copy() if isinstance(owner, dict) else None
-        ch.url = data.get("url")
-
-        patch_set = data.get("currentPatchSet", {})
-        ch.current_revision = patch_set.get("revision")
-        patchset_number = patch_set.get("number")
-        try:
-            ch.current_patchset_number = int(patchset_number) if patchset_number is not None else None
-        except (TypeError, ValueError):
-            ch.current_patchset_number = None
         old_approvals = ch.approvals
-        approvals = [
-            ApprovalEntry(a.get("type", "?"), a.get("value", ""), a.get("by", {}).get("name", ""))
-            for a in patch_set.get("approvals", [])
-        ]
-        ch.approvals = approvals
+        was_submitted = ch.submitted
+        apply_gerrit_change(ch, data)
+        approvals = ch.approvals
+        submitted = ch.submitted
         stopped_waiting = ch.waiting and approvals != old_approvals
         if stopped_waiting:
             ch.waiting = False
-
-        was_submitted = ch.submitted
-        ch.submitted = submitted = any(a.is_submitted() for a in approvals)
-        ch.abandoned = data.get("status") == "ABANDONED"
-        ch.is_wip = bool(data.get("wip", False))
 
     # Plugins may perform I/O; do not keep a paint waiting for them.
     for approval in approvals:
@@ -619,8 +600,9 @@ class App:
 
         self.changes.set_map([ch.id for ch in rows])
         if self._live_board is not None:
+            endpoints = {instance.name: [instance.host, str(instance.port)] for instance in self.config.instances}
             self._pending_live_rows = tuple(
-                json.dumps(board_record(ch, ci_counts=count)).encode()
+                json.dumps({**board_record(ch, ci_counts=count), "ssh_endpoint": endpoints.get(ch.instance)}).encode()
                 for ch, count in zip(rows, row_counts, strict=True)
             )
 
@@ -1100,7 +1082,7 @@ def main() -> None:
     import argparse
     import sys
 
-    from gcd.cli import board
+    from gcd.cli import add, board
     from gcd.cli.query import run as query_run
     from gcd.core.config import generate_example_config
     from gcd.core.logs import setup_logging
@@ -1145,25 +1127,29 @@ def main() -> None:
     query_parser.add_argument("--json", action="store_true", help="Emit JSON instead of a table")
 
     board_parser = subparsers.add_parser("board", help=board.BOARD_HELP)
-    board.configure_parser(board_parser, live_row=board.has_row_operand(sys.argv[1:]))
+    board.configure_parser(board_parser)
+
+    add_parser = subparsers.add_parser("add", help="Track Gerrit changes on the board")
+    add.configure_parser(add_parser)
 
     completion_parser = subparsers.add_parser("completion", help="Generate a shell tab completion script")
     completion_parser.add_argument("shell", choices=("bash", "zsh"))
+    completion_parser.add_argument("--json", action="store_true", help="Print the shell and script as JSON")
 
     args = parser.parse_args()
     if args.command == "completion":
         import shtab
 
-        print(shtab.complete(parser, shell=args.shell))
+        script = shtab.complete(parser, shell=args.shell) + "\n"
+        if args.json:
+            print(json.dumps({"shell": args.shell, "script": script}))
+        else:
+            sys.stdout.write(script)
         sys.exit(0)
 
-    board_operation = getattr(args, "board_operation", None)
-    row_index = getattr(args, "row_index", None)
-    if row_index is not None and args.reload:
-        board_parser.error("--reload cannot be used with a live TUI row")
-    if board_operation and (args.json or args.reload):
-        hint = "; use comments --json for JSON output" if board_operation == "comments" else ""
-        board_parser.error(f"board listing options cannot be used with {board_operation}{hint}")
+    if args.command == "board":
+        board.validate_args(board_parser, args)
+    board_command = args.command in ("board", "add")
     config_path = Path(args.config)
 
     if args.init:
@@ -1172,7 +1158,7 @@ def main() -> None:
         sys.exit(0)
 
     if not config_path.exists():
-        stream = sys.stderr if board_operation or row_index is not None else sys.stdout
+        stream = sys.stderr if board_command else sys.stdout
         print(f"Config file not found: {config_path}", file=stream)
         print("Run with --init to generate an example, or create it manually.", file=stream)
         sys.exit(1)
@@ -1180,10 +1166,14 @@ def main() -> None:
     try:
         config = AppConfig(config_path)
     except (OSError, ValueError) as ex:
-        if not board_operation and row_index is None:
+        if not board_command:
             raise
         print(f"Could not load config {config_path}: {ex}", file=sys.stderr)
         sys.exit(1)
+
+    if args.command == "board" and args.show_config:
+        sys.exit(board.run(config, args))
+
     setup_logging(config.log_path)
     _log.info("startup config=%s logs=%s", config_path, config.log_path)
 
@@ -1191,6 +1181,8 @@ def main() -> None:
         sys.exit(query_run(config, args))
     if args.command == "board":
         sys.exit(board.run(config, args))
+    if args.command == "add":
+        sys.exit(add.run(config, args))
 
     try:
         with LiveBoard(config.changes_path) as live_board:

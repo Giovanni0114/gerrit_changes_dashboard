@@ -100,7 +100,11 @@ def test_ci_column_counts_running_and_failed_jobs_on_the_current_gerrit_patchset
             assert "unknown-result" not in rendered
             args.json = True
             assert board.run(app.config, args) == 0
-            assert "ci_job_names" not in json.loads(capsys.readouterr().out)[0]
+            assert json.loads(capsys.readouterr().out)[0]["ci_job_names"] == {
+                "passed": ["unit-tests"],
+                "running": ["integration"],
+                "failed": ["[red]packaging"],
+            }
         else:
             assert not any("CI jobs" in line for line in rendered.splitlines() if line.startswith("╭"))
 

@@ -4,7 +4,7 @@ from collections.abc import Callable
 from typing import Literal
 
 from gcd.core.logs import ssh_logger
-from gcd.core.models import CommentQueryResult, CommentRecord, GerritInstance
+from gcd.core.models import ApprovalEntry, CommentQueryResult, CommentRecord, GerritInstance, TrackedChange
 
 from .ssh import SSHCommunication
 
@@ -16,6 +16,30 @@ JsonRecord = dict[str, object]
 
 class GerritQueryError(RuntimeError):
     """The server did not return a usable result for the query."""
+
+
+def apply_gerrit_change(ch: TrackedChange, data: dict) -> None:
+    """Update the Gerrit fields of a tracked change from a successful query."""
+    ch.subject = data.get("subject")
+    ch.project = data.get("project")
+    owner = data.get("owner")
+    ch.owner = owner.copy() if isinstance(owner, dict) else None
+    ch.url = data.get("url")
+
+    patch_set = data.get("currentPatchSet") or {}
+    ch.current_revision = patch_set.get("revision")
+    patchset_number = patch_set.get("number")
+    try:
+        ch.current_patchset_number = int(patchset_number) if patchset_number is not None else None
+    except (TypeError, ValueError, OverflowError):
+        ch.current_patchset_number = None
+    ch.approvals = [
+        ApprovalEntry(label=a.get("type", "?"), value=a.get("value", ""), by=(a.get("by") or {}).get("name", ""))
+        for a in patch_set.get("approvals") or []
+    ]
+    ch.submitted = any(approval.is_submitted() for approval in ch.approvals)
+    ch.abandoned = data.get("status") == "ABANDONED"
+    ch.is_wip = bool(data.get("wip", False))
 
 
 def _base_ssh_cmd(instance: GerritInstance) -> list[str]:

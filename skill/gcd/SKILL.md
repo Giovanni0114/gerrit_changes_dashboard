@@ -7,7 +7,7 @@ description: Use when the user asks about their Gerrit changes, reviews, approva
 
 ## Overview
 
-`gcd` is installed on PATH. It has two non-interactive subcommands: `query` (a live Gerrit search over SSH) and `board` (the user's tracked changes). Always add `--json` and parse the output with `jq`. Table output prints **nothing** when there are no results.
+`gcd` is installed on PATH. Use `query` to search Gerrit, `board` to read tracked changes, and `add` to track changes. Add `--json` for scripts and parse the output with `jq`.
 
 **Never run bare `gcd` or `gcd --clear-cache`.** Either one opens the full-screen interactive TUI, which hangs a non-interactive shell.
 
@@ -15,13 +15,16 @@ description: Use when the user asks about their Gerrit changes, reviews, approva
 
 | Need | Command |
 |---|---|
-| "Show my dashboard / board" | `gcd board --reload --json` includes dashboard comments, tags, and fresh votes. Join with `changes.json` on (number, instance) if you need TUI flags. Tell the user the TUI itself wasn't opened |
+| "Show my dashboard / board" | `gcd board --reload --json` includes dashboard comments, tags, tracking flags, and fresh votes |
 | Live search | `gcd query --instance NAME [filters] --json` |
 | All instances | `gcd query --all-instances [filters] --json` |
 | Tracked changes, fresh | `gcd board --reload --json` |
 | Tracked changes, cached (no SSH) | `gcd board --json` |
 | Clear cache | `rm -f` the cache file (see Files; same as `--clear-cache`), then `gcd board --reload --json` |
-| Instance names | `grep '^\[instance\.' ~/.config/gcd/config.toml` |
+| Inspect configuration and instance names | `gcd board --config --json` |
+| Read row 1 | `gcd board 1 --json` |
+| Read published comments for row 1 | `gcd board 1 --comments --json` |
+| Track a Gerrit change | `gcd add INSTANCE:NUMBER --json` |
 
 Without `--instance`/`--all-instances`, `query` uses the **first** instance in the config.
 
@@ -44,7 +47,7 @@ Filters combine with AND. Duration units: `s m h d w mon y`.
 - **`board --reload` is fresh.** It queries Gerrit for every tracked change and updates their cache entries (it never drops any). Don't re-check it with `query`.
 - **The exit code is 1 if any change or instance failed.** In JSON mode, failed items carry an `"error"` key; other results are still valid.
 - **Board JSON record:** `number, instance, project, subject, owner, url, current_revision, current_patchset_number, submitted, abandoned, is_wip, comments, approvals[{label, value, by}]`. `comments` is a list of saved dashboard strings, including `#tags`, in board order. `approvals` contains current patch-set votes, cached unless `--reload` is used. Vote values are strings such as `"2"` and `"-1"`. "Submitted" means merged, and open means neither submitted nor abandoned.
-- **Board JSON leaves out TUI flags** (`disabled`, `waiting`, `deleted`). Read them from `changes.json` when they matter. Absent flags mean false. "Active" means not `disabled` and not `deleted`.
+- **Board JSON includes `indices`, `disabled`, `waiting`, and `deleted`.** Only the running TUI assigns row indexes. Without a TUI, all `indices` lists are empty. With `--comments`, `gerrit_comments` contains the published discussion. `comments` still contains saved dashboard notes and tags.
 - **Query JSON** is a flat array of raw Gerrit `query --format=json` change objects (the stats row is stripped) plus an `instance` key. It includes `number`, `lastUpdated` (epoch), `status`, `url`, `owner` and `currentPatchSet.approvals[{type, value, by}]`.
 - **"Submittable" means Gerrit's `is:submittable`, so trust `--submittable`.** gcd can't show *why* a change isn't submittable. Say so, and point the user to the change URL.
 - **Label names differ per instance.** For example, `Verified` on one server, `Verified-Zuul` plus `*-Verified` on another. Match on the label name containing `Verified`, and report which label you used.
@@ -60,7 +63,7 @@ Filters combine with AND. Duration units: `s m h d w mon y`.
 
 `$XDG_*_HOME` overrides these defaults, and so do `changes_file`/`cache_file`/`log_dir` in the config. A relative path in the config resolves against the config's folder.
 
-The CLI can't add or remove tracked changes, or vote, submit or rebase. Those actions belong to the TUI. Don't edit `changes.json` unless the user asks. It's a JSON **list** of entries `{"number": N, "instance": "name"}`, plus optional `waiting`/`disabled`/`deleted` booleans and `comments` (a list of strings).
+Use the TUI to remove tracked changes, vote, submit, or rebase. `changes.json` contains a JSON list of entries `{"number": N, "instance": "name"}`, plus optional `waiting`/`disabled`/`deleted` booleans and `comments` (a list of strings).
 
 ## Common Mistakes
 
@@ -71,4 +74,4 @@ The CLI can't add or remove tracked changes, or vote, submit or rebase. Those ac
 | Reading `--age` as Gerrit's `age:` (older than) | gcd's `--age` means "newer than" |
 | Empty table output treated as unclear | Use `--json` and check for `[]` |
 | A broad `query --all-instances --mine` to look up tracked changes | Use `board --reload --json` |
-| Expecting `disabled` in board output | Join with `changes.json` on (number, instance) |
+| Passing a Gerrit change number to `board` | Use the TUI index from `indices` |

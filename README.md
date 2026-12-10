@@ -100,63 +100,36 @@ Explicit relative paths in the config resolve against the config file's director
 
 ### CLI board
 
-Print every change currently tracked by the TUI, using Gerrit data from the local
-cache:
+| Command | Result |
+|---|---|
+| `gcd board` | Show tracked changes with clickable Gerrit numbers. Use the local cache and show indexes from the running TUI. |
+| `gcd board --reload` | Refresh tracked changes from Gerrit and save successful results to the cache. |
+| `gcd board 1` | Show details for row 1 from the running TUI. |
+| `gcd board 1 -s --comments` | Show the row and its published Gerrit comments. Copy the Gerrit change number to the clipboard. |
+| `gcd board --config` | Show effective settings, resolved paths, and Gerrit instances. Hide credentials. |
+
+Use `--json` with any form. Board records include `indices`, `comments` (saved
+dashboard comments and tags), `approvals`, and tracking flags. With no running
+TUI, the list still works and `indices` is empty. A row lookup requires a running
+TUI. Indexes can change after a repaint.
+
+Use `-s` and `--comments` separately or together. Published review messages and
+inline comments from all visible patch sets appear in `gerrit_comments` in JSON.
+Use the same config as the TUI so the Gerrit endpoint matches the row.
+If an optional action fails, the command still returns the row details and exits
+with status 1. Use `gcd -c FILE board --config` to inspect a different config file.
+
+### Track changes from the CLI
 
 ```bash
-uv run gcd board
-```
-
-The default command makes no Gerrit or SSH requests. Refresh tracked changes and
-save successful results back to the cache explicitly:
-
-```bash
-uv run gcd board --reload
-```
-
-Use `--json` with either mode for normalized machine-readable output:
-
-```bash
-uv run gcd board --json
-uv run gcd board --reload --json
-```
-
-Each JSON record includes `comments` (saved dashboard comments and tags in board
-order, or `[]` if there are none) and `approvals` (current patch-set votes as
-`{label, value, by}` objects). By default votes come from the local cache;
-`--reload` refreshes them from Gerrit.
-
-List configured Gerrit instance names and SSH endpoints, with the default
-marked. Use `board --help` to see all board subcommands:
-
-```bash
-uv run gcd board instances
-uv run gcd board --help
-```
-
-Add one or more Gerrit changes to the TUI board:
-
-```bash
-uv run gcd board add 12345 staging:23456 :34567
+gcd add 12345 staging:23456 :34567
+gcd add staging:23456 --json
 ```
 
 A bare number must match exactly one configured instance. Use `instance:number`
 to select a named instance or `:number` to select the default. The command
 verifies all changes before saving and skips changes that are already tracked.
 An open TUI picks up saved changes on its next reload.
-
-Read all published comments visible to you on a Gerrit change, including inline
-comments on older patch sets:
-
-```bash
-uv run gcd board comments staging:12345    # Named instance
-uv run gcd board comments :12345 --json    # Default instance, JSON output
-uv run gcd board comments 12345            # Search all configured instances
-```
-
-The change can be untracked. A bare number must match exactly one instance; if
-it matches multiple instances, use an explicit selector. If an instance can't
-be queried, use an explicit selector to avoid an incomplete lookup.
 
 ## Keyboard shortcuts
 
