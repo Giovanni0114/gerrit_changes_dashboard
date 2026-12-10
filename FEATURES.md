@@ -1,3 +1,12 @@
+## Copy Gerrit change numbers from the dashboard
+
+Press `Space` then `s` and select changes to copy their Gerrit change numbers
+to the clipboard. A single space separates each number.
+
+Full spec in `spec/features/035-copy-change-numbers/spec.md`.
+
+---
+
 ## Generate shell completion for `gcd`
 
 Run `gcd completion zsh` or `gcd completion bash` to print a Tab completion
