@@ -184,6 +184,7 @@ dashboard does not already track for that instance.
 | `Space` + `d` + `<idx>` | Toggle disabled status                    |
 | `Space` + `x` + `<idx>` | Toggle deletion or manage deleted changes |
 | `Space` + `o` + `<idx>` | Open change in web browser                |
+| `Space` + `s` + `<idx>` | Copy Gerrit change numbers to the clipboard, separated by spaces |
 | `Space` + `c` + `<idx>` | Manage comments on change                 |
 | `Space` + `r`           | Open Gerrit review actions submenu        |
 

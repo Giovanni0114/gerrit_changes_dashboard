@@ -90,6 +90,14 @@ def open_change_new_window(app_ctx: AppContext, ctx: Context) -> None:
     app_ctx.open_change_webui(idx, True)
 
 
+def copy_change_numbers(app_ctx: AppContext, ctx: Context) -> None:
+    if (idx := action_index(ctx)) is None:
+        app_ctx.status_msg = f"[red]Invalid idx parsed from: {ctx['idx']}[/red]"
+        return
+
+    app_ctx.copy_change_numbers(idx)
+
+
 def activate(app_ctx: AppContext, ctx: Context) -> None:
     """Invoke the on_activate plugin handler for the targeted change(s)."""
     if (idx := action_index(ctx)) is None:

@@ -8,11 +8,15 @@ layer from ``App`` construction entirely.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from helpers import idx
 
 from gcd.core.config import Layout
 from gcd.core.models import AppContext, TrackedChange
+from gcd.core.utils import Arrow
+from gcd.tui.app import App
 
 
 def _send(handler, *keys):
@@ -37,6 +41,55 @@ def test_toggle_sequence_dispatches_toggle_with_index(input_handler, spy_ctx):
     _send(input_handler, " ", "w", "1", "<enter>")
 
     spy_ctx.toggle_waiting.assert_called_once_with(idx(1))
+
+
+@pytest.mark.parametrize(
+    ("keys", "expected"),
+    [
+        (("1", "<enter>"), b"67890"),
+        (("1", ",", "3", "<enter>"), b"12345 67890"),
+        ((Arrow.DOWN, " ", Arrow.DOWN, Arrow.DOWN, " ", "<enter>"), b"12345 67890"),
+        ((*"#copy", "<enter>", "<enter>"), b"12345 67890"),
+        ((*"1,4-5", "<enter>"), b"67890 67890"),
+        (("a",), b"12345 24680 67890 67890"),
+    ],
+)
+def test_copy_change_numbers_writes_plain_text(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keys: tuple[str | Arrow, ...], expected: bytes
+) -> None:
+    first = TrackedChange(67890, "prod", comments=["#copy"])
+    other = TrackedChange(24680, "prod")
+    tagged = TrackedChange(12345, "staging", comments=["#copy"])
+    same_number = TrackedChange(67890, "staging", disabled=True)
+    for change in (first, other, tagged, same_number):
+        app.changes.append(change)
+    app.changes.set_map([first.id, other.id, tagged.id, first.id, same_number.id])
+
+    clipboard = tmp_path / "clipboard"
+    helper = tmp_path / "wl-copy"
+    helper.write_text('#!/bin/sh\n/bin/cat > "$TEST_CLIPBOARD"\n')
+    helper.chmod(0o700)
+    monkeypatch.setenv("WAYLAND_DISPLAY", "test-display")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("TEST_CLIPBOARD", str(clipboard))
+
+    _send(app.input, " ", "s", *keys)
+
+    assert clipboard.exists(), app.status_msg
+    assert clipboard.read_bytes() == expected
+
+
+def test_copy_change_numbers_reports_failure(app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    change = TrackedChange(67890, "prod")
+    app.changes.append(change)
+    app.changes.set_map([change.id])
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.delenv("DISPLAY", raising=False)
+
+    _send(app.input, " ", "s", "1", "<enter>")
+
+    assert "Could not copy to clipboard" in app.status_msg
 
 
 def test_comment_sequence_dispatches_add_comment(input_handler, spy_ctx):
