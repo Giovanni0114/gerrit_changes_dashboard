@@ -13,6 +13,7 @@ from .context_actions import (
     comment_delete,
     comment_edit_last,
     comment_replace_all,
+    copy_change_numbers,
     fetch_my_changes,
     handle_deletion,
     open_change,
@@ -129,6 +130,7 @@ LEADER_ACTIONS: dict[str, LeafAction] = {
     "x": LeafAction(handle_deletion, [input_idx_factory({"x", "a", "s"})], "Toggle deletion"),
     "o": LeafAction(open_change, [input_idx_factory()], "Open change"),
     "O": LeafAction(open_change_new_window, [input_idx_factory()], "Open change (new window)"),
+    "s": LeafAction(copy_change_numbers, [input_idx_factory()], "Copy change numbers"),
     "a": LeafAction(activate, [input_idx_factory()], "Activate"),
     "c": LeafAction(None, [], "Comment"),  # submenu
     "r": LeafAction(None, [], "Review"),  # submenu

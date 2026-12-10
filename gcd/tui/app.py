@@ -14,12 +14,14 @@ from typing import Literal
 
 from rich.console import Console, Group
 from rich.live import Live
+from rich.markup import escape
 from rich.table import Table
 
 from gcd.core.board_record import board_record
 from gcd.core.cache import SshCache
 from gcd.core.changes import Changes
 from gcd.core.ci_jobs import CiJobCounts, ci_job_counts
+from gcd.core.clipboard import copy_text
 from gcd.core.config import AppConfig, Layout
 from gcd.core.gerrit import GerritCommunication
 from gcd.core.live_board import LiveBoard, LiveBoardError
@@ -458,6 +460,20 @@ class App:
             webbrowser.open(ch.url, 1 if new_window else 0)
         else:
             self.status_msg = f"[red]URL not found for change {ch.number}[/red]"
+
+    def copy_change_numbers(self, rows: Index) -> None:
+        changes = self._resolve_index_for_all(rows)
+        if not changes:
+            return
+
+        change_ids = {change.id for change in changes}
+        numbers = sorted(change_id.number for change_id in change_ids)
+        try:
+            copy_text(" ".join(str(number) for number in numbers))
+        except RuntimeError as exc:
+            self.status_msg = f"[red]Could not copy to clipboard: {escape(str(exc))}[/red]"
+        else:
+            self.status_msg = "[green]Copied to clipboard[/green]"
 
     def activate(self, rows: Index) -> None:
         for ch in self._resolve_index_for_all(rows):

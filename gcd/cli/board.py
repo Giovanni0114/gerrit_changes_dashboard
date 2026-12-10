@@ -12,12 +12,12 @@ from rich.text import Text
 
 from gcd.cli import board_comments
 from gcd.cli.board_selector import SELECTOR_HELP, ChangeSelector, parse_selector, resolve_instance
-from gcd.cli.clipboard import copy_text
 from gcd.cli.query import render_table
 from gcd.core.board_record import board_record
 from gcd.core.cache import SshCache
 from gcd.core.changes import Changes
 from gcd.core.ci_jobs import ci_job_counts
+from gcd.core.clipboard import copy_text
 from gcd.core.config import AppConfig
 from gcd.core.gerrit import GerritCommunication, GerritQueryError
 from gcd.core.live_board import LiveBoardError, lookup_row, lookup_rows
