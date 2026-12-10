@@ -28,6 +28,8 @@ def board_record(ch: TrackedChange, error: str | None = None, *, ci_counts: CiJo
     }
     if ci_counts is not None and ci_counts.job_names:
         result["ci_job_names"] = ci_counts.job_names
+    if ci_counts is not None and ci_counts.total_jobs is not None:
+        result["ci_job_details"] = {"total": ci_counts.total_jobs, "jobs": ci_counts.jobs}
     if error is not None:
         result["error"] = error
     return result
