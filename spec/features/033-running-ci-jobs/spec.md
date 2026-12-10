@@ -27,13 +27,20 @@ rendering continue if MongoDB is unavailable.
 It reads the latest live TUI snapshot and uses counts only when the instance,
 change number, and current patchset match. `gcd board INDEX` displays the full
 counts in Change details, using the selected TUI row's snapshot. When that
-snapshot has job names, a separate `CI jobs` panel below Approvals lists them
-alphabetically in three columns: `Good jobs` (green), `Running jobs` (default
-color), and `Failed jobs` (red). The names use the same patchset, retry, and
-outcome selection as the counts. Hide the panel if there are no names to show.
+snapshot has CI data, the `CI jobs` panel below Approvals shows the total
+number of builds across all patchsets and the number on the current patchset.
+List the current patchset builds in build number order in the `Job name`
+and `Status` columns. Include retries as separate rows. Show
+`● Running`, `✗ Complete · Failed`, or `✓ Complete · Success` for known
+outcomes. Show `Complete` when the build completed with no known outcome.
+An older snapshot with job names can still show them with their status. Omit
+the totals in that case. Hide the panel when neither build details nor job
+names are available.
 Both JSON forms expose `ci_passed_jobs`, `ci_running_jobs`, and `ci_failed_jobs` as
-integers or `null` when unavailable, and `ci_job_names` when available. A live snapshot from an older dashboard
-can still supply its known counts; show `—` for any missing count in that case.
+integers or `null` when unavailable, and `ci_job_names` when available. The
+counts and names still use the newest build of each job on the current
+patchset. A live snapshot from an older dashboard can still supply its known
+counts. Show `—` for any missing count in that case.
 
 `gcd board --reload` uses the refreshed Gerrit patchsets to query configured
 CI sources directly, even without a TUI. Other board invocations do not query
