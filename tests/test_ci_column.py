@@ -24,7 +24,7 @@ def test_ci_column_is_hidden_without_a_mongodb_uri(app: App) -> None:
     ("passed", "running", "failed", "cell"),
     [
         (0, 0, 0, "0/0/0"),
-        (3, 2, 1, "3/2/1"),
+        (1, 1, 1, "1/1/1"),
         (99, 99, 99, "99/99/99"),
         (100, 100, 100, "…/…/…"),
         (None, None, None, ""),
@@ -56,19 +56,26 @@ def test_ci_column_counts_running_and_failed_jobs_on_the_current_gerrit_patchset
     if running is None:
         aggregate.side_effect = ConnectionFailure("MongoDB unavailable")
     else:
-        jobs = (
-            [
-                {"name": "unit-tests", "outcome": "passed"},
-                {"name": "integration", "outcome": "running"},
-                {"name": "[red]packaging", "outcome": "failed"},
-                {"name": "unknown-result", "outcome": None},
+        if passed == 1:
+            jobs = [
+                {"name": "unknown-result", "status": "COMPLETED", "log_categories": []},
+                {"name": "unit-tests", "status": "COMPLETED", "log_categories": ["success"]},
+                {"name": "[red]packaging", "status": "COMPLETED", "log_categories": ["success", "error"]},
+                {"name": "integration", "status": "RUNNING", "log_categories": []},
+                {"name": "integration", "status": "COMPLETED", "log_categories": ["error"]},
             ]
-            if passed == 3
-            else []
-        )
-        aggregate.return_value.__enter__.return_value = (
-            [{"_id": 123, "passed": passed, "running": running, "failed": failed, "jobs": jobs}] if passed else []
-        )
+        else:
+            jobs = [
+                {"name": f"{kind}-{index}", "status": status, "log_categories": categories}
+                for kind, count, status, categories in (
+                    ("passed", passed, "COMPLETED", ["success"]),
+                    ("running", running, "RUNNING", []),
+                    ("failed", failed, "COMPLETED", ["error"]),
+                )
+                for index in range(count or 0)
+            ]
+        total = 42 if passed == 1 else len(jobs)
+        aggregate.return_value.__enter__.return_value = [{"_id": 123, "total": total, "jobs": jobs}] if jobs else []
     mongo_client = MagicMock(return_value=client)
     monkeypatch.setattr("pymongo.MongoClient", mongo_client)
 
@@ -91,22 +98,31 @@ def test_ci_column_counts_running_and_failed_jobs_on_the_current_gerrit_patchset
         args = argparse.Namespace(row_index=1, json=False)
         assert board.run(app.config, args, console=Console(file=output, width=100)) == 0
         rendered = output.getvalue()
-        if passed == 3:
+        if passed == 1:
             assert any("CI jobs" in line for line in rendered.splitlines() if line.startswith("╭"))
-            headings = next(line for line in rendered.splitlines() if "Good jobs" in line)
-            assert headings.index("Good jobs") < headings.index("Running jobs") < headings.index("Failed jobs")
-            job_row = next(line for line in rendered.splitlines() if "unit-tests" in line)
-            assert job_row.index("unit-tests") < job_row.index("integration") < job_row.index("[red]packaging")
-            assert "unknown-result" not in rendered
+            lines = rendered.splitlines()
+            header = next(index for index, line in enumerate(lines) if "Job name" in line)
+            assert [" ".join(line.strip("│").split()) for line in lines[header:-1]] == [
+                "Job name Status",
+                "integration ● Running",
+                "[red]packaging ✗ Complete · Failed",
+                "unit-tests ✓ Complete · Success",
+                "unknown-result Complete",
+            ]
+            assert "42 jobs across all patchsets · 4 on patchset 7" in rendered
             args.json = True
             assert board.run(app.config, args) == 0
-            assert json.loads(capsys.readouterr().out)[0]["ci_job_names"] == {
+            json_record = json.loads(capsys.readouterr().out)[0]
+            assert "ci_job_details" not in json_record
+            assert json_record["ci_job_names"] == {
                 "passed": ["unit-tests"],
                 "running": ["integration"],
                 "failed": ["[red]packaging"],
             }
-        else:
+        elif passed is None:
             assert not any("CI jobs" in line for line in rendered.splitlines() if line.startswith("╭"))
+        elif passed == 0:
+            assert "0 jobs across all patchsets · 0 on patchset 7" in rendered
 
     assert str(next(iter(tables[0].columns[3].cells))) == "Updated subject"
     ci_column = tables[0].columns[-1]
@@ -120,15 +136,7 @@ def test_ci_column_counts_running_and_failed_jobs_on_the_current_gerrit_patchset
     assert mongo_client.call_args.args == ("mongodb://reports.example.com",)
     aggregate.assert_called_once()
     pipeline = aggregate.call_args.args[0]
-    assert pipeline[:3] == [
-        {"$match": {"$or": [{"changenumber": 123, "patchsetnr": {"$in": [7, "7"]}}]}},
-        {"$sort": {"job_nr": -1, "updated_on": -1, "_id": -1}},
-        {
-            "$group": {
-                "_id": {"change": "$changenumber", "job": {"$ifNull": ["$job_name", "$_id"]}},
-                "job_name": {"$first": "$job_name"},
-                "job_status": {"$first": "$job_status"},
-                "log_categories": {"$first": {"$ifNull": ["$logs.category", []]}},
-            }
-        },
-    ]
+    assert pipeline[0] == {"$match": {"changenumber": {"$in": [123]}}}
+    assert pipeline[1]["$project"]["job"]["$cond"][0] == {
+        "$or": [{"$and": [{"$eq": ["$changenumber", 123]}, {"$in": ["$patchsetnr", [7, "7"]]}]}]
+    }

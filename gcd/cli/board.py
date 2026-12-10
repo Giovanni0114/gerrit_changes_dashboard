@@ -2,7 +2,6 @@ import argparse
 import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from itertools import zip_longest
 
 from rich.console import Console, Group
 from rich.panel import Panel
@@ -15,7 +14,7 @@ from gcd.cli import board_comments, board_config
 from gcd.core.board_record import board_record
 from gcd.core.cache import SshCache
 from gcd.core.changes import Changes
-from gcd.core.ci_jobs import ci_job_counts
+from gcd.core.ci_jobs import CiJob, ci_job_counts
 from gcd.core.clipboard import copy_text
 from gcd.core.config import AppConfig
 from gcd.core.gerrit import GerritCommunication, GerritQueryError, apply_gerrit_change
@@ -23,6 +22,11 @@ from gcd.core.live_board import LiveBoardError, lookup_row, lookup_rows
 from gcd.core.models import ChangeIdentifier, GerritInstance, TrackedChange
 
 BOARD_HELP = "Show tracked changes, a TUI row, or the board configuration"
+_CI_STATUSES = {
+    "running": ("● Running", "cyan"),
+    "failed": ("✗ Complete · Failed", "red"),
+    "passed": ("✓ Complete · Success", "green"),
+}
 
 
 def _parse_index(value: str) -> int:
@@ -99,6 +103,39 @@ def _render_list(console: Console, records: list[dict]) -> None:
     console.print(table)
 
 
+def _render_ci_jobs(console: Console, record: dict) -> None:
+    summary = None
+    jobs: list[CiJob]
+    if details := record.get("ci_job_details"):
+        jobs = details["jobs"]
+        total = details["total"]
+        unit = "job" if total == 1 else "jobs"
+        patchset = record["current_patchset_number"]
+        summary = Text(f"{total} {unit} across all patchsets · {len(jobs)} on patchset {patchset}")
+    else:
+        # Older snapshots have job names but no patchset totals.
+        jobs = [
+            CiJob(name=name, status=None, outcome=outcome)
+            for outcome, names in (record.get("ci_job_names") or {}).items()
+            for name in names
+        ]
+        if not jobs:
+            return
+
+    table = Table(box=None, pad_edge=False)
+    table.add_column("Job name", overflow="fold")
+    table.add_column("Status")
+    for job in jobs:
+        status, outcome = job["status"], job["outcome"]
+        label, style = _CI_STATUSES.get(outcome or "", ("", ""))
+        if not label:
+            label = "Complete" if status == "COMPLETED" else (status or "—").replace("_", " ").capitalize()
+        table.add_row(Text(job["name"] or "—"), Text(label, style=style))
+
+    content = Group(summary, Text(), table) if summary is not None and jobs else summary or table
+    console.print(Panel(content, title="CI jobs", title_align="left", border_style="cyan", expand=False))
+
+
 def _render_details(console: Console, record: dict) -> None:
     status = "Open"
     status_style = "cyan"
@@ -154,16 +191,7 @@ def _render_details(console: Console, record: dict) -> None:
         content = Group(*lines) if lines else Text("(none)", style="dim")
         console.print(Panel(content, title=title, title_align="left", border_style="cyan", expand=False))
 
-    if job_names := record.get("ci_job_names"):
-        table = Table(box=None, pad_edge=False)
-        table.add_column("Good jobs", style="green", overflow="fold")
-        table.add_column("Running jobs", overflow="fold")
-        table.add_column("Failed jobs", style="red", overflow="fold")
-        for names in zip_longest(
-            *(job_names.get(outcome, ()) for outcome in ("passed", "running", "failed")), fillvalue=""
-        ):
-            table.add_row(*(Text(name) for name in names))
-        console.print(Panel(table, title="CI jobs", title_align="left", border_style="cyan", expand=False))
+    _render_ci_jobs(console, record)
 
 
 def _refresh_ci(config: AppConfig, changes: list[TrackedChange], records: list[dict]) -> None:
@@ -282,6 +310,7 @@ def _show_row(
             record["gerrit_comments_error"] = str(exc)
 
     if args.json:
+        record.pop("ci_job_details", None)
         print(json.dumps([record]))
     else:
         _render_details(console, record)
@@ -302,6 +331,8 @@ def _load_board(config: AppConfig, reload: bool, comm: GerritCommunication | Non
         live_rows = lookup_rows(config.changes_path)
     except LiveBoardError:
         live_rows = []
+    for row in live_rows:
+        row.pop("ci_job_details", None)
     if not changes:
         return _with_indices([], live_rows)
     cache = SshCache(config.cache_path)
