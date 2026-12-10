@@ -28,9 +28,9 @@ It reads the latest live TUI snapshot and uses counts only when the instance,
 change number, and current patchset match. `gcd board INDEX` displays the full
 counts in Change details, using the selected TUI row's snapshot. When that
 snapshot has CI data, the `CI jobs` panel below Approvals shows the total
-number of builds across all patchsets and the number on the current patchset.
-List the current patchset builds in build number order in the `Job name`
-and `Status` columns. Include retries as separate rows. Show
+number of builds across all patchsets and the number of rows on the current
+patchset. List only the latest build for each job name in build number order
+in the `Job name` and `Status` columns. Show
 `● Running`, `✗ Complete · Failed`, or `✓ Complete · Success` for known
 outcomes. Show `Complete` when the build completed with no known outcome.
 An older snapshot with job names can still show them with their status. Omit
