@@ -36,17 +36,16 @@ Full spec in `spec/features/032-tag-index-selection/spec.md`.
 
 ## Look up a live TUI row from the CLI
 
-Run `gcd board '#12'` to show the change assigned to row 12 by the running
+Run `gcd board 12` to show the change assigned to row 12 by the running
 dashboard. One TUI owns each tracked-changes file for the current user.
 
 Full spec in `spec/features/030-live-board-row-lookup/spec.md`.
 
 ---
 
-## List configured Gerrit instances
+## Show effective board configuration
 
-Run `gcd board instances` to see the configured names, SSH host and port, and
-which instance is the default. Board subcommands are discoverable from `--help`.
+Run `gcd board --config` to see the effective settings, paths, and instances.
 
 Full spec in `spec/features/029-board-instances/spec.md`.
 
@@ -64,8 +63,8 @@ Full spec in `spec/features/031-shared-daemon/spec.md`.
 
 ## Add tracked changes from the CLI
 
-Run `gcd board add <change> [<change> ...]` to add Gerrit changes to the
-TUI board using the same selectors as `gcd board comments`. Every change
+Run `gcd add <change> [<change> ...]` to add Gerrit changes to the
+TUI board by Gerrit number, with an optional instance name. Every change
 must resolve before anything is saved. Existing tracked entries are kept.
 
 Full spec in `spec/features/028-board-add/spec.md`.
@@ -74,10 +73,9 @@ Full spec in `spec/features/028-board-add/spec.md`.
 
 ## Board change comments
 
-Run `gcd board comments <change> [--json]` to read all published comments
-visible to you, including inline comments on older patch sets. Select a
-Gerrit instance by name, use the configured default, or look up a bare change
-number across all instances.
+Run `gcd board INDEX --comments [--json]` to read published comments,
+including inline comments on older patch sets. The TUI row identifies the
+Gerrit change and instance.
 
 Full spec in `spec/features/027-board-comments/spec.md`.
 

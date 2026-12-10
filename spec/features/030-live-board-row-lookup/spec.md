@@ -3,32 +3,33 @@
 ## Goal and CLI
 
 ```text
-gcd board '#12' [-s] [--json]
-gcd --config custom.toml board '#12' [-s] [--json]
+gcd board 12 [-s] [--comments] [--json]
+gcd --config custom.toml board 12 [-s] [--comments] [--json]
 ```
 
-`#N` selects the positive, one-based row number assigned by the running TUI
-in its latest completed dashboard paint. Quote it in shells where `#` starts a
-comment. The lookup works for each layout, including grouped layouts with
+`INDEX` selects the positive, one-based row number assigned by the running TUI
+in its latest completed dashboard paint. The lookup works for each layout, including grouped layouts with
 hidden rows or the same change assigned to more than one row. A numbered row
 still counts if it is outside the visible terminal area.
 
 Show the selected change as a detail view with its TUI index, change identity,
 metadata, tracked comments, current patch-set approvals, and running CI job
-count from the snapshot. `--json` emits a one-element array of board records. No Gerrit
-request is made. Missing Gerrit metadata does not invalidate an assigned row.
-`--reload` is a usage error with `#N`.
+count and job names from the snapshot. `--json` emits a one-element array with
+`indices: [INDEX]`. Missing Gerrit metadata does not invalidate an assigned row.
+`--reload` is a usage error with an index. The lookup only contacts Gerrit if
+the caller adds [`--comments`](../027-board-comments/spec.md).
 
 `-s` copies just the decimal Gerrit change number to the clipboard, alongside
 normal detail or JSON output. If the clipboard is unavailable or the copy
-fails, preserve stdout, report the error on stderr, and exit nonzero.
+fails, preserve details, report the error on stderr, and exit nonzero. JSON
+includes `clipboard_copied` and, on failure, `clipboard_error`.
 
-Board tables show `Index` and `Instance` columns. The full table lists tracked
+Board tables show `Index` and `Instance` columns. Both formats list tracked
 changes in ascending live TUI index order, then unassigned changes in tracking
 order. A change assigned multiple indices appears once, sorted by its first
-index and displaying all its indices. Unassigned changes show `—`; if the TUI
-snapshot is unavailable, all changes are unassigned. JSON preserves tracking
-order and exposes `ci_running_jobs` (see the [CI spec](../033-running-ci-jobs/spec.md)).
+index and displaying all its indices. Keep rows from the last paint even if
+the tracking file has changed. Unassigned changes show `—` or `indices: []` in
+JSON. If the TUI snapshot is unavailable, all changes are unassigned.
 
 ## Ownership and data flow
 
@@ -42,7 +43,7 @@ order and exposes `ci_running_jobs` (see the [CI spec](../033-running-ci-jobs/sp
   diagnostic. The OS releases the lock when the owning process exits. A new
   owner can replace a stale socket left by a crashed process.
 - The TUI owns a read-only Unix-domain socket in a private per-user local
-  runtime directory. For `#N` the CLI receives one board record or an error;
+  runtime directory. For `INDEX` the CLI receives one board record or an error;
   for the full table it reads the assignments from a single snapshot. The CLI
   does not derive TUI indices from the tracking file or cached data.
 - Capture the ordered row records from the same rows used to build the paint.

@@ -8,4 +8,4 @@
 | Invalid selector or absent argument | Exit with a usage error, without a write. |
 | Unknown instance, missing change, ambiguity, or SSH error | Report the failing selector on stderr without saving any of the batch. |
 | Failure replacing the tracked changes file | Keep the prior file intact and exit nonzero without success output. |
-| Existing `board` and `board comments` commands | Keep the existing listing and comments behavior. |
+| JSON and default output | Both show the instance, change number, and tracking result. JSON also includes the change URL. |

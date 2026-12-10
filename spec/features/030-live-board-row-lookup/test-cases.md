@@ -2,7 +2,7 @@
 
 | Case | Expected result |
 | --- | --- |
-| Change layout in a running TUI so row 12 moves to another change | `gcd board '#12'` follows the newly painted row; it continues to use the prior row until the new paint completes. |
+| Change layout in a running TUI so row 12 moves to another change | `gcd board 12` follows the newly painted row; it continues to use the prior row until the new paint completes. |
 | Query instance, tag, and project layouts with grouping and hidden tags | Each index resolves in rendered order, including separate indices for a change shown more than once. |
 | Two instances have the same Gerrit change number | A lookup resolves the instance actually assigned to the row. |
 | JSON lookup with local comments or missing Gerrit metadata | Return one record with the right identity and available fields; no SSH or cache writes. |
@@ -16,4 +16,4 @@
 | Query a missing row, malformed selector, or unresponsive endpoint | Fail promptly with no stdout and no fallback. |
 | List a board with assigned, repeated and unassigned rows across instances | The table lists assigned changes by first index, displays all indices per change, and lists unassigned changes last in tracking order. |
 | List a board without a live TUI | The table keeps tracking order with `—` for each index. |
-| Existing board subcommands and JSON | Preserve existing behavior; `#N --reload` reports a usage error. |
+| `INDEX --reload`, `--comments` without an index, or `-s` without an index | Report a usage error. |

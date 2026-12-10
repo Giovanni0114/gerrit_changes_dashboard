@@ -70,7 +70,7 @@ renumber these rows. A row outside the visible terminal area still belongs to
 the numbered view.
 
 With no TUI attached, the latest daemon snapshot is authoritative. With a TUI
-attached, `gcd board` and `gcd board '#12'` use the same snapshot the TUI has
+attached, `gcd board` and `gcd board 12` use the same snapshot the TUI has
 confirmed it painted. An updated candidate from a refresh or layout switch does
 not replace the confirmed snapshot until the TUI presents it:
 
@@ -83,7 +83,7 @@ not replace the confirmed snapshot until the TUI presents it:
    snapshot authoritative. A lost connection ends the attachment and restores
    headless behavior; a late confirmation from the old session has no effect.
 
-Resolve `#N` against one authoritative snapshot at the start of the request.
+Resolve `INDEX` against one authoritative snapshot at the start of the request.
 An unassigned row is an error. Once resolved, use the stable change identity
 for any remaining work, even if the board reorders. A row number is not stable
 across separate requests. A client acting on an earlier listing should use the
@@ -98,7 +98,7 @@ gcd config plugins --json
 gcd query --instance neo --open --json
 gcd query --all-instances --open --json
 gcd board --json
-gcd board '#12' --json
+gcd board 12 --json
 ```
 
 Every non-interactive command supports `--json`, including mutations. Emit one
@@ -110,9 +110,9 @@ exit zero only on full success.
 The daemon-backed JSON board result is an object with a snapshot ID, layout,
 and a `rows` array. Each row includes the index, instance, Gerrit number, and
 available board details. An empty board still carries snapshot metadata.
-`board '#N'` uses the same shape with one row. This is a deliberate change from
+`board INDEX` uses the same shape with one row. This is a deliberate change from
 the standalone board's JSON array and must be called out when daemon-backed
-commands replace it. Quote `#N` in shells that treat `#` as a comment.
+commands replace it.
 
 ## Verification
 
