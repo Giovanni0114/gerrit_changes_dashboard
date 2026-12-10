@@ -9,7 +9,6 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
-from gcd.ci_display import CI_COLUMN_WIDTH, render_ci_counts
 from gcd.core.config import AppConfig
 from gcd.core.gerrit import GerritCommunication
 from gcd.core.models import GerritInstance
@@ -104,23 +103,12 @@ def _truncate_project(path: str, width: int = PROJECT_WIDTH) -> str:
     return "..." + last[len(last) - tail_len :]
 
 
-def render_table(
-    console: Console,
-    instance_name: str,
-    changes: list[dict],
-    *,
-    show_board_columns: bool = False,
-) -> None:
+def render_table(console: Console, instance_name: str, changes: list[dict]) -> None:
     table = Table(title=instance_name, title_style="bold white reverse", expand=True)
-    if show_board_columns:
-        table.add_column("Index", style="dim")
-        table.add_column("Instance", no_wrap=True)
     table.add_column("Number", style="magenta", no_wrap=True)
     table.add_column("Project", max_width=PROJECT_WIDTH, no_wrap=True)
     table.add_column("Subject", ratio=1)
     table.add_column("Owner", no_wrap=True, max_width=25)
-    if show_board_columns:
-        table.add_column("CI", justify="right", no_wrap=True, width=CI_COLUMN_WIDTH)
 
     for change in changes:
         number = str(change.get("number", "?"))
@@ -132,14 +120,6 @@ def render_table(
             Text(change.get("subject", "")),
             _owner_name(change),
         ]
-        if show_board_columns:
-            indices = ", ".join(f"#{index}" for index in change["indices"])
-            cells[:0] = [Text(indices or "—"), Text(change["instance"])]
-            cells.append(
-                render_ci_counts(
-                    change.get("ci_passed_jobs"), change.get("ci_running_jobs"), change.get("ci_failed_jobs")
-                )
-            )
         table.add_row(*cells)
 
     console.print(table)

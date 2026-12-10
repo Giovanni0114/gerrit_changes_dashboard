@@ -10,133 +10,96 @@ from rich.style import Style
 from rich.table import Table
 from rich.text import Text
 
-from gcd.cli import board_comments
-from gcd.cli.board_selector import SELECTOR_HELP, ChangeSelector, parse_selector, resolve_instance
-from gcd.cli.query import render_table
+from gcd.ci_display import CI_COLUMN_WIDTH, render_ci_counts
+from gcd.cli import board_comments, board_config
 from gcd.core.board_record import board_record
 from gcd.core.cache import SshCache
 from gcd.core.changes import Changes
 from gcd.core.ci_jobs import ci_job_counts
 from gcd.core.clipboard import copy_text
 from gcd.core.config import AppConfig
-from gcd.core.gerrit import GerritCommunication, GerritQueryError
+from gcd.core.gerrit import GerritCommunication, GerritQueryError, apply_gerrit_change
 from gcd.core.live_board import LiveBoardError, lookup_row, lookup_rows
-from gcd.core.models import ApprovalEntry, ChangeIdentifier, GerritInstance, TrackedChange
+from gcd.core.models import ChangeIdentifier, GerritInstance, TrackedChange
 
-_SUBCOMMAND_HELP = {
-    "add": "Add Gerrit changes to the TUI board",
-    "comments": "Show published comments on a Gerrit change",
-    "instances": "List configured Gerrit instances",
-}
-BOARD_HELP = f"List tracked changes or run: {', '.join(_SUBCOMMAND_HELP)}"
+BOARD_HELP = "Show tracked changes, a TUI row, or the board configuration"
 
 
-def has_row_operand(argv: list[str]) -> bool:
-    """Recognize `board #N` without mistaking a global config value for `board`."""
-    arguments = iter(argv)
-    for arg in arguments:
-        option, equals, _ = arg.partition("=")
-        if arg == "-c" or (len(option) > 2 and "--config".startswith(option) and not equals):
-            next(arguments, None)
-        elif not arg.startswith("-"):
-            return arg == "board" and next(arguments, "").startswith("#")
-    return False
-
-
-def parse_row_selector(value: str) -> int:
-    number = value.removeprefix("#")
-    if not value.startswith("#") or not number.isascii() or not number.isdecimal() or not number.lstrip("0"):
-        raise argparse.ArgumentTypeError("expected a positive TUI row number, such as '#12'")
+def _parse_index(value: str) -> int:
+    if not value.isascii() or not value.isdecimal() or not value.lstrip("0"):
+        raise argparse.ArgumentTypeError("expected a positive TUI row index, such as 12")
     try:
-        return int(number)
+        return int(value)
     except ValueError as exc:
         raise argparse.ArgumentTypeError("TUI row number is too large") from exc
 
 
-def configure_parser(parser: argparse.ArgumentParser, *, live_row: bool = False) -> None:
-    parser.add_argument("--json", action="store_true", help="List tracked changes as JSON instead of tables")
-    parser.add_argument("--reload", action="store_true", help="Refresh tracked changes from Gerrit and update cache")
-    if live_row:
-        parser.add_argument("row_index", metavar="'#N'", type=parse_row_selector)
-        parser.add_argument("-s", dest="copy_number", action="store_true", help="Copy the Gerrit number to clipboard")
-        return
-
-    parser.epilog = "Use gcd board '#N' [-s] [--json] to show a live TUI row. Quote '#N'; -s copies its Gerrit number."
-    operations = parser.add_subparsers(dest="board_operation", title="subcommands")
-    subcommands = {name: operations.add_parser(name, help=help_text) for name, help_text in _SUBCOMMAND_HELP.items()}
-    add = subcommands["add"]
-    add.add_argument("selectors", metavar="change", nargs="+", type=parse_selector, help=SELECTOR_HELP)
-    comments = subcommands["comments"]
-    comments.add_argument("selector", metavar="change", type=parse_selector, help=SELECTOR_HELP)
-    comments.add_argument("--json", dest="comments_json", action="store_true", help="Emit JSON instead of text")
+def configure_parser(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("row_index", metavar="INDEX", nargs="?", type=_parse_index, help="Row index in the running TUI")
+    parser.add_argument("-s", dest="copy_number", action="store_true", help="Copy the Gerrit number to the clipboard")
+    parser.add_argument("--comments", action="store_true", help="Fetch published Gerrit comments for the row")
+    parser.add_argument("--json", action="store_true", help="Print results as JSON")
+    view = parser.add_mutually_exclusive_group()
+    view.add_argument("--config", dest="show_config", action="store_true", help="Show effective TUI configuration")
+    view.add_argument("--reload", action="store_true", help="Refresh tracked changes and update the cache")
 
 
-def _add(config: AppConfig, selectors: list[ChangeSelector], comm: GerritCommunication | None) -> int:
-    communication = comm if comm is not None else GerritCommunication()
-    confirmed: list[TrackedChange] = []
-    for selector in selectors:
-        instance_name, number = selector
-        target = str(number) if instance_name is None else f"{instance_name}:{number}"
-        try:
-            instance = resolve_instance(config, communication, selector)
-            target = f"{instance.name}:{number}"
-            # Bare numbers were already verified while resolving their instance.
-            if instance_name is not None and communication.lookup_change_by_number(instance, number) is None:
-                raise ValueError("Change not found")
-        except (GerritQueryError, ValueError) as ex:
-            print(f"gcd board add: {target}: {ex}", file=sys.stderr)
-            return 1
-        confirmed.append(TrackedChange(number=number, instance=instance.name))
-
-    messages = []
-    try:
-        changes = Changes(config.changes_path)
-        tracked = {ch.id for ch in changes.get_all()}
-        for ch in confirmed:
-            target = f"{ch.instance}:{ch.number}"
-            if ch.id in tracked:
-                messages.append(f"Already tracked {target}")
-            else:
-                changes.append(ch)
-                tracked.add(ch.id)
-                messages.append(f"Added {target}")
-        changes.save_changes()
-    except (OSError, ValueError, RuntimeError) as ex:
-        print(f"gcd board add: {config.changes_path}: {ex}", file=sys.stderr)
-        return 1
-
-    for message in messages:
-        print(message)
-    return 0
+def validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    if args.row_index is None:
+        if args.copy_number:
+            parser.error("-s requires INDEX")
+        if args.comments:
+            parser.error("--comments requires INDEX")
+    elif args.show_config or args.reload:
+        option = "--config" if args.show_config else "--reload"
+        parser.error(f"{option} cannot be used with INDEX")
 
 
-def _render(
-    console: Console,
-    records: list[dict],
-    assignments: dict[ChangeIdentifier, list[int]],
-) -> None:
-    rows = []
-    seen: set[ChangeIdentifier] = set()
+def _with_indices(records: list[dict], live_rows: list[dict]) -> list[dict]:
+    displayed: dict[ChangeIdentifier, dict] = {}
+    for index, row in enumerate(live_rows, 1):
+        change = ChangeIdentifier(row["number"], row["instance"])
+        displayed.setdefault(change, {**row, "indices": []})["indices"].append(index)
+
+    indexed: dict[ChangeIdentifier, dict] = {}
+    unassigned = []
     for record in records:
         change = ChangeIdentifier(record["number"], record["instance"])
-        indices = assignments.get(change, [])
-        if indices and change in seen:
-            continue
-        seen.add(change)
-        rows.append(
-            {
-                **record,
-                "indices": indices,
-                "project": record["project"] or "?",
-                "subject": record["subject"] or "?",
-            }
+        if change in displayed:
+            indexed.setdefault(change, {**record, "indices": displayed[change]["indices"]})
+        else:
+            unassigned.append({**record, "indices": []})
+    return [indexed.get(change, row) for change, row in displayed.items()] + unassigned
+
+
+def _render_list(console: Console, records: list[dict]) -> None:
+    if not records:
+        console.print(Panel("No tracked changes.", title="Board", expand=False))
+        return
+
+    table = Table(title="Board", title_style="bold", expand=True)
+    table.add_column("Index", style="dim")
+    table.add_column("Instance", no_wrap=True)
+    table.add_column("Number", style="magenta", no_wrap=True)
+    table.add_column("Project", max_width=25, overflow="ellipsis")
+    table.add_column("Subject", ratio=1)
+    table.add_column("Owner", no_wrap=True, max_width=25)
+    table.add_column("CI", justify="right", no_wrap=True, width=CI_COLUMN_WIDTH)
+    for record in records:
+        owner = record.get("owner") or {}
+        table.add_row(
+            Text(", ".join(map(str, record["indices"])) or "—"),
+            Text(record["instance"]),
+            Text(str(record["number"]), style=Style(link=record.get("url"))),
+            Text(record.get("project") or "—"),
+            Text(record.get("subject") or "—"),
+            Text(owner.get("name") or owner.get("email") or owner.get("username") or "—"),
+            render_ci_counts(record.get("ci_passed_jobs"), record.get("ci_running_jobs"), record.get("ci_failed_jobs")),
         )
-
-    rows.sort(key=lambda row: row["indices"][0] if row["indices"] else float("inf"))
-    render_table(console, "Board", rows, show_board_columns=True)
+    console.print(table)
 
 
-def _render_details(console: Console, index: int, record: dict) -> None:
+def _render_details(console: Console, record: dict) -> None:
     status = "Open"
     status_style = "cyan"
     if record.get("submitted"):
@@ -148,7 +111,7 @@ def _render_details(console: Console, index: int, record: dict) -> None:
 
     owner = ", ".join(str(value) for value in (record.get("owner") or {}).values() if value)
     fields = (
-        ("Index", f"#{index}"),
+        ("Index", record["indices"][0]),
         ("Change", record["number"]),
         ("Instance", record["instance"]),
         ("Subject", record.get("subject")),
@@ -163,6 +126,9 @@ def _render_details(console: Console, index: int, record: dict) -> None:
         ("Running CI jobs", record.get("ci_running_jobs")),
         ("Failed CI jobs", record.get("ci_failed_jobs")),
     )
+    tracking_state = [name for name in ("waiting", "disabled", "deleted") if record.get(name)]
+    if tracking_state:
+        fields += (("Tracking", ", ".join(tracking_state)),)
     styles = {"Change": "bold magenta", "Status": status_style, "Passed CI jobs": "green", "Failed CI jobs": "red"}
     if url := record.get("url"):
         styles["URL"] = Style(color="cyan", underline=True, link=url)
@@ -170,7 +136,7 @@ def _render_details(console: Console, index: int, record: dict) -> None:
         Text.assemble((f"{label}: ", "bold"), (str(value) if value not in (None, "") else "—", styles.get(label, "")))
         for label, value in fields
     ]
-    comments = [Text(comment) for comment in record.get("comments") or []]
+    comments = [board_comments.linked_text(comment) for comment in record.get("comments") or []]
     votes = []
     for approval in record.get("approvals") or []:
         value = str(approval["value"])
@@ -200,34 +166,6 @@ def _render_details(console: Console, index: int, record: dict) -> None:
         console.print(Panel(table, title="CI jobs", title_align="left", border_style="cyan", expand=False))
 
 
-def _apply_query_result(ch: TrackedChange, data: dict) -> None:
-    ch.subject = data.get("subject")
-    ch.project = data.get("project")
-    owner = data.get("owner")
-    ch.owner = owner.copy() if isinstance(owner, dict) else None
-    ch.url = data.get("url")
-
-    patch_set = data.get("currentPatchSet") or {}
-    ch.current_revision = patch_set.get("revision")
-    patchset_number = patch_set.get("number")
-    ch.current_patchset_number = int(patchset_number) if patchset_number is not None else None
-    ch.approvals = [
-        ApprovalEntry(
-            label=approval.get("type", "?"),
-            value=approval.get("value", ""),
-            by=(approval.get("by") or {}).get("name", ""),
-        )
-        for approval in patch_set.get("approvals", [])
-    ]
-    ch.submitted = any(approval.is_submitted() for approval in ch.approvals)
-    ch.abandoned = data.get("status") == "ABANDONED"
-    ch.is_wip = bool(data.get("wip", False))
-
-
-def _reload_one(comm: GerritCommunication, instance: GerritInstance, ch: TrackedChange) -> dict:
-    return comm.query_change(instance, str(ch.number))
-
-
 def _refresh_ci(config: AppConfig, changes: list[TrackedChange], records: list[dict]) -> None:
     patchsets: dict[GerritInstance, dict[int, int]] = {}
     eligible = []
@@ -246,6 +184,8 @@ def _refresh_ci(config: AppConfig, changes: list[TrackedChange], records: list[d
             record["ci_passed_jobs"] = count.passed
             record["ci_running_jobs"] = count.running
             record["ci_failed_jobs"] = count.failed
+            if count.job_names:
+                record["ci_job_names"] = count.job_names
 
 
 def _use_live_ci(changes: list[TrackedChange], records: list[dict], live_rows: list[dict]) -> None:
@@ -261,6 +201,8 @@ def _use_live_ci(changes: list[TrackedChange], records: list[dict], live_rows: l
                 record["ci_passed_jobs"] = row.get("ci_passed_jobs")
                 record["ci_running_jobs"] = row.get("ci_running_jobs")
                 record["ci_failed_jobs"] = row.get("ci_failed_jobs")
+                if job_names := row.get("ci_job_names"):
+                    record["ci_job_names"] = job_names
 
 
 def _reload(
@@ -281,21 +223,21 @@ def _reload(
             query_items.append((index, instance, ch))
 
     if query_items:
-        with ThreadPoolExecutor(max_workers=len(query_items)) as pool:
+        with ThreadPoolExecutor() as pool:
             futures = [
-                (index, ch, pool.submit(_reload_one, communication, instance, ch))
+                (index, ch, pool.submit(communication.query_change, instance, str(ch.number)))
                 for index, instance, ch in query_items
             ]
             for index, ch, future in futures:
                 try:
                     data = future.result()
-                except Exception as ex:
+                except (OSError, RuntimeError, ValueError) as ex:
                     records[index] = board_record(ch, str(ex))
                     continue
                 if "error" in data:
                     records[index] = board_record(ch, str(data["error"]))
                     continue
-                _apply_query_result(ch, data)
+                apply_gerrit_change(ch, data)
                 refreshed.append(ch)
                 records[index] = board_record(ch)
 
@@ -307,82 +249,98 @@ def _reload(
     return [record for record in records if record is not None]
 
 
+def _show_row(
+    config: AppConfig,
+    args: argparse.Namespace,
+    comm: GerritCommunication | None,
+    console: Console,
+) -> int:
+    index = args.row_index
+    try:
+        record = lookup_row(config.changes_path, index)
+    except LiveBoardError as exc:
+        print(f"gcd board {index}: {exc}", file=sys.stderr)
+        return 1
+
+    record["indices"] = [index]
+    for field in ("ci_passed_jobs", "ci_running_jobs", "ci_failed_jobs"):
+        record.setdefault(field, None)
+
+    # Use the same resolved change for both actions, even if the TUI repaints.
+    if getattr(args, "copy_number", False):
+        try:
+            copy_text(str(record["number"]))
+        except RuntimeError as exc:
+            record["clipboard_copied"] = False
+            record["clipboard_error"] = f"Could not copy to clipboard: {exc}"
+        else:
+            record["clipboard_copied"] = True
+    if getattr(args, "comments", False):
+        try:
+            record["gerrit_comments"] = board_comments.fetch(config, record, comm)
+        except (GerritQueryError, ValueError) as exc:
+            record["gerrit_comments_error"] = str(exc)
+
+    if args.json:
+        print(json.dumps([record]))
+    else:
+        _render_details(console, record)
+        if record.get("clipboard_copied"):
+            console.print(Text(f"Copied Gerrit change {record['number']} to the clipboard.", style="green"))
+        if "gerrit_comments" in record:
+            board_comments.render(console, record["gerrit_comments"])
+
+    errors = [record[field] for field in ("clipboard_error", "gerrit_comments_error") if field in record]
+    for error in errors:
+        print(f"gcd board {index}: {error}", file=sys.stderr)
+    return int(bool(errors))
+
+
+def _load_board(config: AppConfig, reload: bool, comm: GerritCommunication | None) -> list[dict]:
+    changes = Changes(config.changes_path).get_all()
+    try:
+        live_rows = lookup_rows(config.changes_path)
+    except LiveBoardError:
+        live_rows = []
+    if not changes:
+        return _with_indices([], live_rows)
+    cache = SshCache(config.cache_path)
+    for ch in changes:
+        cache.hydrate(ch)
+
+    if reload:
+        records = _reload(config, changes, comm)
+        _refresh_ci(config, changes, records)
+    else:
+        records = [board_record(ch, None if cache.has(ch) else "no cached data; run board --reload") for ch in changes]
+        _use_live_ci(changes, records, live_rows)
+    return _with_indices(records, live_rows)
+
+
 def run(
     config: AppConfig,
     args: argparse.Namespace,
     comm: GerritCommunication | None = None,
     console: Console | None = None,
 ) -> int:
-    if (index := getattr(args, "row_index", None)) is not None:
-        try:
-            record = lookup_row(config.changes_path, index)
-        except LiveBoardError as exc:
-            print(f"gcd board #{index}: {exc}", file=sys.stderr)
-            return 1
-        record.setdefault("ci_passed_jobs", None)
-        record.setdefault("ci_running_jobs", None)
-        record.setdefault("ci_failed_jobs", None)
-        if args.json:
-            record.pop("ci_job_names", None)
-            print(json.dumps([record], indent=2))
-        else:
-            _render_details(console or Console(), index, record)
-        if getattr(args, "copy_number", False):
-            try:
-                copy_text(str(record["number"]))
-            except RuntimeError as exc:
-                print(f"gcd board #{index}: could not copy to clipboard: {exc}", file=sys.stderr)
-                return 1
+    console = console or Console()
+    if getattr(args, "show_config", False):
+        board_config.show(config, console, args.json)
         return 0
+    if getattr(args, "row_index", None) is not None:
+        return _show_row(config, args, comm, console)
 
-    operation = getattr(args, "board_operation", None)
-    if operation == "add":
-        return _add(config, args.selectors, comm)
-    if operation == "comments":
-        return board_comments.run(config, args, comm, console)
-    if operation == "instances":
-        default = config.default_instance.name
-        for instance in config.instances:
-            marker = "\t(default)" if instance.name == default else ""
-            print(f"{instance.name}\t{instance.host}\t{instance.port}{marker}")
-        return 0
-
-    changes = Changes(config.changes_path).get_all()
-    if not changes:
-        if args.json:
-            print("[]")
-        return 0
-
-    cache = SshCache(config.cache_path)
-    records: list[dict] = []
-    for ch in changes:
-        cached = cache.has(ch)
-        cache.hydrate(ch)
-        error = None if cached else "no cached data; run board --reload"
-        records.append(board_record(ch, error))
-
-    live_rows = []
-    if not args.reload or not args.json:
-        try:
-            live_rows = lookup_rows(config.changes_path)
-        except LiveBoardError:
-            pass
-
-    if args.reload:
-        records = _reload(config, changes, comm)
-        _refresh_ci(config, changes, records)
-    else:
-        _use_live_ci(changes, records, live_rows)
-
+    try:
+        records = _load_board(config, args.reload, comm)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"gcd board: {exc}", file=sys.stderr)
+        return 1
     if args.json:
-        print(json.dumps(records, indent=2))
+        print(json.dumps(records))
     else:
         for record in records:
             if error := record.get("error"):
                 print(f"[{record['instance']}] change {record['number']}: {error}", file=sys.stderr)
-        assignments: dict[ChangeIdentifier, list[int]] = {}
-        for index, row in enumerate(live_rows, 1):
-            assignments.setdefault(ChangeIdentifier(row["number"], row["instance"]), []).append(index)
-        _render(console or Console(), records, assignments)
+        _render_list(console, records)
 
     return int(any("error" in record for record in records))

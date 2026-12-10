@@ -176,13 +176,13 @@ def test_plain_board_does_not_rewrite_cache(config):
     assert config.cache_path.read_bytes() == before
 
 
-def test_empty_board_succeeds_without_table_output(config):
+def test_empty_board_shows_empty_state(config):
     console, output = _console()
 
     status = run(config, _args(), comm=FailIfCalledGerrit(), console=console)
 
     assert status == 0
-    assert output.getvalue() == ""
+    assert "No tracked changes" in output.getvalue()
 
 
 def test_empty_board_json_is_empty_array(config, capsys):
@@ -216,7 +216,7 @@ def test_table_keeps_tracking_order_when_tui_is_unavailable(config, live_runtime
     assert text.index("first") < text.index("second") < text.index("third")
 
 
-def test_table_sorts_by_live_tui_index_across_instances_then_unassigned(config, live_runtime):
+def test_board_sorts_by_live_tui_index_across_instances_then_unassigned(config, live_runtime, capsys):
     changes = [
         TrackedChange(10, "prod", subject="Hidden"),
         TrackedChange(42, "prod", subject="Second assigned"),
@@ -236,15 +236,34 @@ def test_table_sorts_by_live_tui_index_across_instances_then_unassigned(config, 
             )
         )
         assert run(config, _args(), comm=FailIfCalledGerrit(), console=console) == 0
+        assert run(config, _args(json_output=True), comm=FailIfCalledGerrit()) == 0
+
+    records = json.loads(capsys.readouterr().out)
+    assert [(row["indices"], row["instance"], row["number"]) for row in records] == [
+        ([1, 3], "staging", 42),
+        ([2], "prod", 42),
+        ([4], "staging", 17),
+        ([], "prod", 10),
+        ([], "prod", 18),
+    ]
 
     rows = [line.split("│")[1:-1] for line in output.getvalue().splitlines() if line.startswith("│")]
     assert [tuple(cell.strip() for cell in row[:3]) for row in rows] == [
-        ("#1, #3", "staging", "42"),
-        ("#2", "prod", "42"),
-        ("#4", "staging", "17"),
+        ("1, 3", "staging", "42"),
+        ("2", "prod", "42"),
+        ("4", "staging", "17"),
         ("—", "prod", "10"),
         ("—", "prod", "18"),
     ]
+
+
+def test_board_keeps_a_displayed_row_until_the_tui_repaints(config, capsys):
+    with LiveBoard(config.changes_path) as owner:
+        owner.publish((b'{"number":42,"instance":"staging","subject":"Still displayed"}',))
+        assert run(config, _args(json_output=True), comm=FailIfCalledGerrit()) == 0
+
+    (record,) = json.loads(capsys.readouterr().out)
+    assert (record["indices"], record["number"], record["subject"]) == ([1], 42, "Still displayed")
 
 
 def test_cached_json_uses_normalized_schema(config, capsys):
@@ -267,6 +286,7 @@ def test_cached_json_uses_normalized_schema(config, capsys):
     assert set(records[0]) == {
         "number",
         "instance",
+        "indices",
         "project",
         "subject",
         "owner",
@@ -276,6 +296,9 @@ def test_cached_json_uses_normalized_schema(config, capsys):
         "submitted",
         "abandoned",
         "is_wip",
+        "waiting",
+        "disabled",
+        "deleted",
         "comments",
         "approvals",
         "ci_running_jobs",
@@ -380,6 +403,20 @@ def test_reload_queries_every_state_and_persists_successes(config):
     cached.hydrate(target)
     assert target.subject == "fresh 1"
     assert target.owner == {"name": "Jane Doe"}
+
+
+def test_reload_keeps_change_metadata_when_patchset_number_is_invalid(config, capsys):
+    _track(config, {"number": 10, "instance": "prod"})
+    change = _gerrit_change(10, "Updated")
+    change["currentPatchSet"]["number"] = "unknown"
+    change["currentPatchSet"]["approvals"][0]["by"] = None
+    comm = FakeBoardGerrit({("prod", "10"): change})
+
+    assert run(config, _args(json_output=True, reload=True), comm=comm) == 0
+    (record,) = json.loads(capsys.readouterr().out)
+    assert record["subject"] == "Updated"
+    assert record["current_patchset_number"] is None
+    assert record["approvals"] == [{"label": "Code-Review", "value": "2", "by": ""}]
 
 
 def test_reload_unknown_instance_does_not_query_it(config, capsys):
@@ -567,7 +604,7 @@ def add_to_board(config_path, monkeypatch):
             return SshResult(True, 0.1, data="\n".join(json.dumps(row) for row in rows))
 
         monkeypatch.setattr(SSHCommunication, "execute_ssh_request", execute)
-        monkeypatch.setattr(sys, "argv", ["gcd", "--config", str(config_path), "board", "add", *selectors])
+        monkeypatch.setattr(sys, "argv", ["gcd", "--config", str(config_path), "add", *selectors])
         with pytest.raises(SystemExit) as exit_info:
             app_module.main()
         return exit_info.value.code
@@ -575,11 +612,12 @@ def add_to_board(config_path, monkeypatch):
     return invoke
 
 
-def test_board_add_saves_changes_for_an_open_tui(app, config, add_to_board, capsys):
+def test_add_saves_changes_for_an_open_tui(app, config, add_to_board, capsys):
     status = add_to_board(
         "staging:101",
         ":101",
         "102",
+        "--json",
         responses={
             ("gerrit-staging.example.com", 101): True,
             ("gerrit.example.com", 101): True,
@@ -589,7 +627,11 @@ def test_board_add_saves_changes_for_an_open_tui(app, config, add_to_board, caps
     )
 
     assert status == 0
-    assert capsys.readouterr().out.splitlines() == ["Added staging:101", "Added prod:101", "Added staging:102"]
+    assert json.loads(capsys.readouterr().out) == [
+        {"instance": "staging", "number": 101, "status": "added", "url": "https://gerrit.example.com/c/101"},
+        {"instance": "prod", "number": 101, "status": "added", "url": "https://gerrit.example.com/c/101"},
+        {"instance": "staging", "number": 102, "status": "added", "url": "https://gerrit.example.com/c/102"},
+    ]
     assert app.reload_config()
     assert [(ch.instance, ch.number) for ch in app.changes.get_all()] == [
         ("staging", 101),
@@ -614,7 +656,8 @@ def test_board_add_preserves_existing_entries_and_skips_repeats(config, add_to_b
     )
 
     assert json.loads(config.changes_path.read_text()) == [existing, {"number": 102, "instance": "prod"}]
-    assert "Already tracked prod:101" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Already tracked" in out and "prod" in out and "101" in out
 
 
 @pytest.mark.parametrize(
@@ -663,32 +706,61 @@ def test_board_add_keeps_existing_file_when_saving_fails(config, add_to_board, c
     assert config.changes_path.read_bytes() == before
 
 
-def test_board_instances_lists_ssh_endpoints_and_default_from_config_only(
+def test_board_config_shows_effective_settings_without_secrets_or_board_access(
     config_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config_path.write_text(config_path.read_text() + "port = 29418\n")
+    config_path.write_text(
+        config_path.read_text() + 'port = 29418\nhttp_url = "https://gerrit.example.com"\nhttp_username = "account"\n'
+        'http_password = "private-password"\nci_mongodb_uri = "mongodb://account:private-mongo@reports.example.com"\n'
+        'plugins_enabled = ["ci_errors"]\n'
+        '[plugin.ci_errors]\napi_key = "private-token"\naccess_key = "private-access"\n'
+        '[plugin.ci_errors.staging]\nurl = "https://example.com"\n'
+        '[plugin.inactive]\nsettings = "private-inactive"\n'
+    )
     config_path.with_name("changes.json").write_text("invalid JSON")
 
     def reject_ssh(_self: SSHCommunication, _command: list[str]) -> SshResult:
-        raise AssertionError("board instances must not query Gerrit")
+        raise AssertionError("board --config must not query Gerrit")
 
     monkeypatch.setattr(SSHCommunication, "execute_ssh_request", reject_ssh)
-    monkeypatch.setattr(sys, "argv", ["gcd", "--config", str(config_path), "board", "instances"])
+    log_dir = config_path.with_name("log")
+    for output_flags in ((), ("--json",)):
+        assert _run_cli(monkeypatch, "-c", str(config_path), "board", "--config", *output_flags) == 0
+        out, err = capsys.readouterr()
+        assert not err
+        assert "private-" not in out
+        assert "29418" in out and "gerrit-staging.example.com" in out
+        if output_flags:
+            settings = json.loads(out)
+            assert settings["config_path"] == str(config_path)
+            assert settings["config"]["interval"] == 30
+            assert settings["config"]["changes_file"] == str(config_path.with_name("changes.json"))
+            assert settings["default_instance"] == "prod"
+            staging = settings["instances"][1]
+            assert staging["port"] == 29418
+            assert staging["http_url"] == "https://gerrit.example.com"
+            assert staging["http_password"] == "[redacted]"
+            assert settings["plugins"]["staging"]["ci_errors"] == {
+                "api_key": "[redacted]",
+                "access_key": "[redacted]",
+                "url": "https://example.com",
+            }
+            assert settings["plugins"]["prod"] == {}
+    assert not log_dir.exists()
 
-    with pytest.raises(SystemExit) as exit_info:
-        app_module.main()
 
-    assert exit_info.value.code == 0
-    out, err = capsys.readouterr()
-    assert not err
-    assert [line.split() for line in out.splitlines()] == [
-        ["prod", "gerrit.example.com", "22", "(default)"],
-        ["staging", "gerrit-staging.example.com", "29418"],
-    ]
+def test_board_config_preserves_the_selected_symlink_path(config_path, tmp_path, monkeypatch, capsys) -> None:
+    alias = tmp_path / "other" / "alias.toml"
+    alias.parent.mkdir()
+    alias.symlink_to(config_path)
+    assert _run_cli(monkeypatch, "-c", str(alias), "board", "--config", "--json") == 0
+    settings = json.loads(capsys.readouterr().out)
+    assert settings["config_path"] == str(alias)
+    assert settings["config"]["changes_file"] == str(alias.with_name("changes.json"))
 
 
 @pytest.mark.parametrize("args", [("--help",), ("board", "--help")])
-def test_cli_help_lists_board_subcommands(
+def test_cli_help_describes_the_new_board_interface(
     args: tuple[str, ...], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(sys, "argv", ["gcd", *args])
@@ -698,8 +770,8 @@ def test_cli_help_lists_board_subcommands(
 
     assert exit_info.value.code == 0
     out = capsys.readouterr().out
-    for subcommand in ("add", "comments", "instances"):
-        assert subcommand in out
+    for item in ("INDEX", "--comments", "--config", "--json", "-s") if "board" in args else ("add", "board"):
+        assert item in out
 
 
 @pytest.fixture
@@ -747,9 +819,9 @@ def test_live_board_row_json_uses_active_board(config_path, active_row, monkeypa
     monkeypatch.setattr(board, "Changes", fail)
     monkeypatch.setattr(board, "SshCache", fail)
     monkeypatch.setattr(SSHCommunication, "execute_ssh_request", fail)
-    assert _run_cli(monkeypatch, f"--config={custom}", "board", "#2", "--json") == 0
+    assert _run_cli(monkeypatch, f"--config={custom}", "board", "--json", "2") == 0
     out, err = capsys.readouterr()
-    assert json.loads(out) == [active_row]
+    assert json.loads(out) == [{**active_row, "indices": [2]}]
     assert not err
 
 
@@ -757,7 +829,7 @@ def test_live_board_row_details(config_path, active_row, monkeypatch, capsys):
     custom = config_path.with_name("board")
     config_path.rename(custom)
     monkeypatch.chdir(custom.parent)
-    assert _run_cli(monkeypatch, "--conf", "board", "board", "#2") == 0
+    assert _run_cli(monkeypatch, "--conf", "board", "board", "2") == 0
     out, err = capsys.readouterr()
     panel_headers = [line for line in out.splitlines() if line.startswith("╭")]
     assert len(panel_headers) == 3
@@ -765,7 +837,7 @@ def test_live_board_row_details(config_path, active_row, monkeypatch, capsys):
         assert title in header
     for value in (
         "Change details",
-        "Index: #2",
+        "Index: 2",
         "Change: 42",
         "Instance: staging",
         "Patch set: 5",
@@ -812,9 +884,9 @@ def test_live_board_row_copies_gerrit_number(config_path, active_row, tmp_path, 
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setenv("TEST_CLIPBOARD", str(clipboard))
 
-    assert _run_cli(monkeypatch, "-c", str(config_path), "board", "#2", "-s", "--json") == 0
+    assert _run_cli(monkeypatch, "-c", str(config_path), "board", "2", "-s", "--json") == 0
     out, err = capsys.readouterr()
-    assert json.loads(out) == [active_row]
+    assert json.loads(out) == [{**active_row, "indices": [2], "clipboard_copied": True}]
     assert not err
     assert clipboard.read_bytes() == b"42"
 
@@ -824,7 +896,7 @@ def test_live_board_row_clipboard_failure_preserves_details(config_path, active_
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
     monkeypatch.delenv("DISPLAY", raising=False)
 
-    assert _run_cli(monkeypatch, "-c", str(config_path), "board", "#2", "-s") == 1
+    assert _run_cli(monkeypatch, "-c", str(config_path), "board", "2", "-s") == 1
     out, err = capsys.readouterr()
     assert "Change: 42" in out
     assert "clipboard" in err
@@ -833,11 +905,16 @@ def test_live_board_row_clipboard_failure_preserves_details(config_path, active_
 @pytest.mark.parametrize(
     ("args", "code", "message"),
     [
-        (("#0",), 2, "positive"),
-        (("#-1",), 2, "positive"),
-        (("#nope",), 2, "positive"),
-        (("#12", "--reload"), 2, "--reload"),
-        (("#12",), 1, "not assigned"),
+        (("0",), 2, "positive"),
+        (("-1",), 2, "positive"),
+        (("#1",), 2, "positive"),
+        (("staging:42",), 2, "positive"),
+        (("-s",), 2, "requires INDEX"),
+        (("--comments",), 2, "requires INDEX"),
+        (("12", "--reload"), 2, "--reload"),
+        (("12", "--config"), 2, "--config"),
+        (("--config", "--reload"), 2, "--config"),
+        (("12",), 1, "not assigned"),
     ],
 )
 def test_live_board_row_errors(config_path, active_row, monkeypatch, capsys, args, code, message):
@@ -848,21 +925,14 @@ def test_live_board_row_errors(config_path, active_row, monkeypatch, capsys, arg
 
 
 def test_live_board_row_requires_a_running_tui(config_path, live_runtime, monkeypatch, capsys):
-    assert _run_cli(monkeypatch, "-c", str(config_path), "board", "#1", "--json") == 1
+    assert _run_cli(monkeypatch, "-c", str(config_path), "board", "1", "--json") == 1
     out, err = capsys.readouterr()
     assert not out
     assert "No running TUI" in err
 
 
 def test_live_board_row_missing_config_is_reported_on_stderr(tmp_path, monkeypatch, capsys):
-    assert _run_cli(monkeypatch, "-c", str(tmp_path / "missing.toml"), "board", "#1", "--json") == 1
+    assert _run_cli(monkeypatch, "-c", str(tmp_path / "missing.toml"), "board", "1", "--json") == 1
     out, err = capsys.readouterr()
     assert not out
     assert "Config file not found" in err
-
-
-def test_comments_selector_with_hash_is_not_a_row(config_path, monkeypatch, capsys):
-    assert _run_cli(monkeypatch, "-c", str(config_path), "board", "comments", "prod#qa:42") == 1
-    out, err = capsys.readouterr()
-    assert not out
-    assert "Unknown Gerrit instance 'prod#qa'" in err

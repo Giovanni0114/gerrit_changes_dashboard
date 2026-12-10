@@ -259,6 +259,9 @@ class AppConfig:
 
         return plugin_config
 
+    def effective_settings(self) -> dict[str, object]:
+        return {field.key: getattr(self, field.attr) for field in _FIELDS} | {"editor": self.editor}
+
     @property
     def default_instance(self) -> GerritInstance:
         if len(self.instances) == 0:
