@@ -15,7 +15,7 @@ description: Use when the user asks about their Gerrit changes, reviews, approva
 
 | Need | Command |
 |---|---|
-| "Show my dashboard / board" | `gcd board --reload --json` includes dashboard comments, tags, tracking flags, and fresh votes |
+| "Show my dashboard / board" | `gcd board --json` includes dashboard comments, tags, tracking flags, and cached votes |
 | Live search | `gcd query --instance NAME [filters] --json` |
 | All instances | `gcd query --all-instances [filters] --json` |
 | Tracked changes, fresh | `gcd board --reload --json` |
@@ -45,6 +45,7 @@ Filters combine with AND. Duration units: `s m h d w mon y`.
 
 ## Semantics to rely on
 
+- **Use cached board data by default.** Use `--reload` when the user asks for fresh data or the task requires current Gerrit state. Tell the user when results are cached.
 - **`board --reload` is fresh.** It queries Gerrit for every tracked change and updates their cache entries (it never drops any). Don't re-check it with `query`.
 - **The exit code is 1 if any change or instance failed.** In JSON mode, failed items carry an `"error"` key; other results are still valid.
 - **Board JSON record:** `number, instance, project, subject, owner, url, current_revision, current_patchset_number, submitted, abandoned, is_wip, comments, approvals[{label, value, by}]`. `comments` is a list of saved dashboard strings, including `#tags`, in board order. `approvals` contains current patch-set votes, cached unless `--reload` is used. Vote values are strings such as `"2"` and `"-1"`. "Submitted" means merged, and open means neither submitted nor abandoned.
@@ -70,9 +71,9 @@ Use the TUI to remove tracked changes, vote, submit, or rebase. `changes.json` c
 
 | Mistake | Fix |
 |---|---|
-| Running `gcd` alone to "show the dashboard" | Use `gcd board --reload --json` |
+| Running `gcd` alone to "show the dashboard" | Use `gcd board --json` |
 | Running `gcd --clear-cache` | Use `rm -f ~/.cache/gcd/cache.json` |
 | Reading `--age` as Gerrit's `age:` (older than) | gcd's `--age` means "newer than" |
 | Empty table output treated as unclear | Use `--json` and check for `[]` |
-| A broad `query --all-instances --mine` to look up tracked changes | Use `board --reload --json` |
+| A broad `query --all-instances --mine` to look up tracked changes | Use `board --json`; add `--reload` only when fresh data is needed |
 | Passing a Gerrit change number to `board` | Use the TUI index from `indices` |
