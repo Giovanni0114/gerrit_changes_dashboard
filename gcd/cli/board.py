@@ -41,7 +41,9 @@ def _parse_index(value: str) -> int:
 def configure_parser(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("row_index", metavar="INDEX", nargs="?", type=_parse_index, help="Row index in the running TUI")
     parser.add_argument("-s", dest="copy_number", action="store_true", help="Copy the Gerrit number to the clipboard")
-    parser.add_argument("--comments", action="store_true", help="Fetch published Gerrit comments for the row")
+    comments = parser.add_mutually_exclusive_group()
+    comments.add_argument("--comments", action="store_true", help="Show comments for the current patch set")
+    comments.add_argument("--comments-all", action="store_true", help="Show comments from all patch sets")
     parser.add_argument("--json", action="store_true", help="Print results as JSON")
     view = parser.add_mutually_exclusive_group()
     view.add_argument("--config", dest="show_config", action="store_true", help="Show effective TUI configuration")
@@ -54,6 +56,8 @@ def validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> 
             parser.error("-s requires INDEX")
         if args.comments:
             parser.error("--comments requires INDEX")
+        if args.comments_all:
+            parser.error("--comments-all requires INDEX")
     elif args.show_config or args.reload:
         option = "--config" if args.show_config else "--reload"
         parser.error(f"{option} cannot be used with INDEX")
@@ -303,9 +307,11 @@ def _show_row(
             record["clipboard_error"] = f"Could not copy to clipboard: {exc}"
         else:
             record["clipboard_copied"] = True
-    if getattr(args, "comments", False):
+    if getattr(args, "comments", False) or getattr(args, "comments_all", False):
         try:
-            record["gerrit_comments"] = board_comments.fetch(config, record, comm)
+            record["gerrit_comments"] = board_comments.fetch(
+                config, record, comm, all_comments=getattr(args, "comments_all", False)
+            )
         except (GerritQueryError, ValueError) as exc:
             record["gerrit_comments_error"] = str(exc)
 

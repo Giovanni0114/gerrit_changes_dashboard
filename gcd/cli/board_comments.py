@@ -11,6 +11,7 @@ from gcd.core.gerrit import GerritCommunication, JsonRecord
 from gcd.core.models import CommentRecord
 
 _URL = re.compile(r"https?://[^\s<>]+")
+_MESSAGE_PATCH_SET = re.compile(r"^Patch Set ([0-9]+):")
 
 
 def _records(parent: JsonRecord, field: str) -> list[JsonRecord]:
@@ -53,9 +54,20 @@ def _comment(record: JsonRecord, patch_set: int | None = None) -> CommentRecord:
     return entry
 
 
-def _comment_entries(change: JsonRecord) -> list[CommentRecord]:
+def _comment_entries(change: JsonRecord, all_comments: bool) -> list[CommentRecord]:
     entries = [_comment(record) for record in _records(change, "comments")]
     patch_sets = sorted(_records(change, "patchSets"), key=_patch_set_number)
+    if not all_comments and (entries or patch_sets):
+        current = change.get("currentPatchSet")
+        if not isinstance(current, dict):
+            raise ValueError("Invalid Gerrit response: missing current patch set")
+        number = _patch_set_number(current)
+        entries = [
+            entry
+            for entry in entries
+            if (match := _MESSAGE_PATCH_SET.match(entry["message"])) and int(match.group(1)) == number
+        ]
+        patch_sets = [patch_set for patch_set in patch_sets if _patch_set_number(patch_set) == number]
     for patch_set in patch_sets:
         number = _patch_set_number(patch_set)
         entries.extend(_comment(record, number) for record in _records(patch_set, "comments"))
@@ -110,6 +122,8 @@ def fetch(
     config: AppConfig,
     row: dict,
     comm: GerritCommunication | None = None,
+    *,
+    all_comments: bool = False,
 ) -> list[CommentRecord]:
     instance_name, number = row["instance"], row["number"]
     instance = config.get_instance_by_name(instance_name)
@@ -124,4 +138,4 @@ def fetch(
     change = communication.lookup_change_by_number(instance, number, include_comments=True)
     if change is None:
         raise ValueError(f"Change {number} not found on {instance_name}")
-    return _comment_entries(change)
+    return _comment_entries(change, all_comments)

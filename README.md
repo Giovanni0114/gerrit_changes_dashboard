@@ -105,7 +105,8 @@ Explicit relative paths in the config resolve against the config file's director
 | `gcd board` | Show tracked changes with clickable Gerrit numbers. Use the local cache and show indexes from the running TUI. |
 | `gcd board --reload` | Refresh tracked changes from Gerrit and save successful results to the cache. |
 | `gcd board 1` | Show details for row 1 from the running TUI. |
-| `gcd board 1 -s --comments` | Show the row and its published Gerrit comments. Copy the Gerrit change number to the clipboard. |
+| `gcd board 1 -s --comments` | Show current patch-set comments and copy the Gerrit change number to the clipboard. |
+| `gcd board 1 --comments-all` | Show published comments from all patch sets. |
 | `gcd board --config` | Show effective settings, resolved paths, and Gerrit instances. Hide credentials. |
 
 Use `--json` with any form. Board records include `indices`, `comments` (saved
@@ -113,8 +114,10 @@ dashboard comments and tags), `approvals`, and tracking flags. With no running
 TUI, the list still works and `indices` is empty. A row lookup requires a running
 TUI. Indexes can change after a repaint.
 
-Use `-s` and `--comments` separately or together. Published review messages and
-inline comments from all visible patch sets appear in `gerrit_comments` in JSON.
+Use `-s` with either comment flag. `--comments` shows inline comments for the
+current patch set and review messages that start with its `Patch Set N:` prefix.
+Use `--comments-all` to also show older messages and messages without that prefix.
+JSON output puts published comments in `gerrit_comments`.
 Use the same config as the TUI so the Gerrit endpoint matches the row.
 If an optional action fails, the command still returns the row details and exits
 with status 1. Use `gcd -c FILE board --config` to inspect a different config file.
