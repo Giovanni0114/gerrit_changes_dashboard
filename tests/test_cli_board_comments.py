@@ -58,6 +58,54 @@ def _invoke(monkeypatch: pytest.MonkeyPatch, config_path: Path, *args: str) -> i
     return exit_info.value.code
 
 
+@pytest.mark.parametrize(
+    ("flag", "expected"),
+    [
+        ("--comments", ["Patch Set 3: current", "current inline"]),
+        ("--comments-all", ["Patch Set 1: old", "Patch Set 3: current", "unassigned", "old inline", "current inline"]),
+    ],
+)
+def test_comment_scope(monkeypatch, config_path, capsys, ssh_responses, flag, expected) -> None:
+    response = {
+        **CHANGE,
+        "currentPatchSet": {"number": "3"},
+        "comments": [{"message": text} for text in ("Patch Set 1: old", "Patch Set 3: current", "unassigned")],
+        "patchSets": [
+            {"number": "1", "comments": [{"message": "old inline"}]},
+            {"number": "3", "comments": [{"message": "current inline"}]},
+        ],
+    }
+    ssh_responses({PROD: response})
+    assert _invoke(monkeypatch, config_path, "1", flag, "--json") == 0
+    assert [entry["message"] for entry in json.loads(capsys.readouterr().out)[0]["gerrit_comments"]] == expected
+
+
+def test_current_comments_text_excludes_old_patch_set(monkeypatch, config_path, capsys, ssh_responses) -> None:
+    ssh_responses(
+        {
+            PROD: {
+                **CHANGE,
+                "currentPatchSet": {"number": 2},
+                "comments": [{"message": "Patch Set 1: old review"}, {"message": "Patch Set 2: new review"}],
+                "patchSets": [
+                    {"number": 1, "comments": [{"message": "old inline"}]},
+                    {"number": 2, "comments": [{"message": "new inline"}]},
+                ],
+            }
+        }
+    )
+    assert _invoke(monkeypatch, config_path, "1", "--comments") == 0
+    output = capsys.readouterr().out
+    assert "new review" in output and "new inline" in output
+    assert "old review" not in output and "old inline" not in output
+
+
+def test_current_comments_missing_patch_set_reports_error(monkeypatch, config_path, capsys, ssh_responses) -> None:
+    ssh_responses({PROD: {**CHANGE, "comments": [{"message": "Patch Set 1: review"}]}})
+    assert _invoke(monkeypatch, config_path, "1", "--comments", "--json") == 1
+    assert "current patch set" in json.loads(capsys.readouterr().out)[0]["gerrit_comments_error"]
+
+
 @pytest.mark.parametrize(("index", "host"), [("2", STAGING), ("1", PROD)])
 def test_comments_use_only_the_instance_at_the_live_index(
     monkeypatch, config_path, capsys, ssh_responses, index, host
@@ -97,6 +145,8 @@ def test_comments_reject_a_different_endpoint_for_the_same_live_instance(
         ("comments", "12345"),
         ("1", "--comments", "--reload"),
         ("--config", "--comments"),
+        ("--comments-all",),
+        ("1", "--comments", "--comments-all"),
     ],
 )
 def test_comments_rejects_invalid_cli_syntax(monkeypatch, config_path, ssh_responses, args) -> None:
@@ -155,7 +205,7 @@ def test_comments_text_and_json_show_the_same_discussion(
     state_paths = [config_path.with_name(name) for name in ("changes.json", "cache.json")]
     before = [path.read_bytes() for path in state_paths]
 
-    assert _invoke(monkeypatch, config_path, "1", "--comments", "--json") == 0
+    assert _invoke(monkeypatch, config_path, "1", "--comments-all", "--json") == 0
     out, err = capsys.readouterr()
     assert not err
     (record,) = json.loads(out)
@@ -179,7 +229,7 @@ def test_comments_text_and_json_show_the_same_discussion(
         {"kind": "inline", "id": "b", "file": "new.py", "patch_set": 3, "message": "same text", "reviewer": None},
     ]
 
-    assert _invoke(monkeypatch, config_path, "1", "--comments") == 0
+    assert _invoke(monkeypatch, config_path, "1", "--comments-all") == 0
     out, err = capsys.readouterr()
     assert not err
     for text in ("Published Gerrit comments", "Alice", "Bob", "Unknown author", "old.py:7", "new.py", message):
@@ -195,7 +245,9 @@ def test_comments_empty_discussion_is_success(monkeypatch, config_path, capsys, 
 
 
 def test_comments_and_clipboard_use_the_selected_row(monkeypatch, config_path, tmp_path, capsys, ssh_responses) -> None:
-    calls = ssh_responses({STAGING: {**CHANGE, "comments": [{"message": "From staging"}]}})
+    calls = ssh_responses(
+        {STAGING: {**CHANGE, "comments": [{"message": "Patch Set 1: From staging"}], "currentPatchSet": {"number": 1}}}
+    )
     helper = tmp_path / "wl-copy"
     clipboard = tmp_path / "clipboard"
     helper.write_text('#!/bin/sh\n/bin/cat > "$TEST_CLIPBOARD"\n')
@@ -207,7 +259,7 @@ def test_comments_and_clipboard_use_the_selected_row(monkeypatch, config_path, t
     assert _invoke(monkeypatch, config_path, "2", "-s", "--comments", "--json") == 0
     (record,) = json.loads(capsys.readouterr().out)
     assert record["clipboard_copied"] is True
-    assert record["gerrit_comments"][0]["message"] == "From staging"
+    assert record["gerrit_comments"][0]["message"] == "Patch Set 1: From staging"
     assert clipboard.read_bytes() == b"12345"
     assert calls == [(STAGING, True)]
 
@@ -218,7 +270,7 @@ def test_comments_preserve_long_lines_when_redirected(monkeypatch, config_path, 
     message = f"Follow this URL:\n{url}\nfor details."
     ssh_responses({PROD: {**CHANGE, "comments": [{"message": message}]}})
 
-    assert _invoke(monkeypatch, config_path, "1", "--comments") == 0
+    assert _invoke(monkeypatch, config_path, "1", "--comments-all") == 0
     assert message in capsys.readouterr().out
 
 
@@ -226,7 +278,7 @@ def test_comments_link_keeps_balanced_parentheses(monkeypatch, config_path, caps
     url = "https://example.com/wiki/Example_(disambiguation)"
     ssh_responses({PROD: {**CHANGE, "comments": [{"message": f"See ({url})."}]}})
     monkeypatch.setenv("FORCE_COLOR", "1")
-    assert _invoke(monkeypatch, config_path, "1", "--comments") == 0
+    assert _invoke(monkeypatch, config_path, "1", "--comments-all") == 0
     assert f";{url}\x1b\\" in capsys.readouterr().out
 
 

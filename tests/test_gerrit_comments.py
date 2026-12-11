@@ -103,6 +103,7 @@ def test_lookup_change_by_number_uses_exact_query(ssh: MagicMock, include_commen
     assert "change:123" in command
     assert ("--comments" in command) == include_comments
     assert ("--patch-sets" in command) == include_comments
+    assert "--current-patch-set" in command
 
 
 @patch("gcd.core.gerrit.SSHCommunication")

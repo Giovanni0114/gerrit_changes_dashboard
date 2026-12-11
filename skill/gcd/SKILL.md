@@ -24,6 +24,7 @@ description: Use when the user asks about their Gerrit changes, reviews, approva
 | Inspect configuration and instance names | `gcd board --config --json` |
 | Read row 1 | `gcd board 1 --json` |
 | Read published comments for row 1 | `gcd board 1 --comments --json` |
+| Read comments for all patch sets | `gcd board 1 --comments-all --json` |
 | Track a Gerrit change | `gcd add INSTANCE:NUMBER --json` |
 
 Without `--instance`/`--all-instances`, `query` uses the **first** instance in the config.
@@ -47,7 +48,7 @@ Filters combine with AND. Duration units: `s m h d w mon y`.
 - **`board --reload` is fresh.** It queries Gerrit for every tracked change and updates their cache entries (it never drops any). Don't re-check it with `query`.
 - **The exit code is 1 if any change or instance failed.** In JSON mode, failed items carry an `"error"` key; other results are still valid.
 - **Board JSON record:** `number, instance, project, subject, owner, url, current_revision, current_patchset_number, submitted, abandoned, is_wip, comments, approvals[{label, value, by}]`. `comments` is a list of saved dashboard strings, including `#tags`, in board order. `approvals` contains current patch-set votes, cached unless `--reload` is used. Vote values are strings such as `"2"` and `"-1"`. "Submitted" means merged, and open means neither submitted nor abandoned.
-- **Board JSON includes `indices`, `disabled`, `waiting`, and `deleted`.** Only the running TUI assigns row indexes. Without a TUI, all `indices` lists are empty. With `--comments`, `gerrit_comments` contains the published discussion. `comments` still contains saved dashboard notes and tags.
+- **Board JSON includes `indices`, `disabled`, `waiting`, and `deleted`.** Only the running TUI assigns row indexes. Without a TUI, all `indices` lists are empty. With `--comments`, `gerrit_comments` contains current patch-set comments and review messages with the matching `Patch Set N:` prefix. Use `--comments-all` for all messages, including those without a patch-set prefix. `comments` still contains saved dashboard notes and tags.
 - **Query JSON** is a flat array of raw Gerrit `query --format=json` change objects (the stats row is stripped) plus an `instance` key. It includes `number`, `lastUpdated` (epoch), `status`, `url`, `owner` and `currentPatchSet.approvals[{type, value, by}]`.
 - **"Submittable" means Gerrit's `is:submittable`, so trust `--submittable`.** gcd can't show *why* a change isn't submittable. Say so, and point the user to the change URL.
 - **Label names differ per instance.** For example, `Verified` on one server, `Verified-Zuul` plus `*-Verified` on another. Match on the label name containing `Verified`, and report which label you used.
