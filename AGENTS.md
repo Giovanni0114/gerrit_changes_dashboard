@@ -10,8 +10,8 @@
 
 ## Project Overview
 
-Terminal-based Gerrit review dashboard. Python 3.12+, Rich for the TUI, SSH for
-Gerrit queries (`ssh <host> gerrit query --format=json <hash>`).
+A terminal dashboard for Gerrit reviews. It uses Python 3.12+, Rich for the
+TUI, and SSH for Gerrit queries. See `gcd/core/gerrit.py` for the query commands.
 
 Two config files (XDG locations, resolved by `gcd/core/paths.py`):
 - `~/.config/gcd/config.toml` — app settings (read-only at runtime, managed by `config.py::AppConfig`)
@@ -25,22 +25,22 @@ Both files are watched via mtime polling; external edits auto-reload.
 
 ## Project Management (`pm/` worktree)
 
-`pm/` is a git worktree on the orphan `pm` branch, gitignored in `main`. Specs and
-notes live there and are version-controlled on `pm`, not `main`.
+`pm/` is a Git worktree on the orphan `pm` branch. The `master` branch ignores
+`pm/`. The `pm` branch tracks the specs and notes.
 
-- Specs go in `pm/spec/features/` (see `pm/spec/README.md` for the ID scheme and
-  folder layout).
+- Put feature specs in `pm/spec/features/`. See `pm/spec/README.md` for feature
+  IDs and spec layout. If the guide is missing, use `pm/FEATURES.md` and the
+  existing feature folders as examples.
 - Notes and scratch thinking go in `pm/notes/`.
 - Commit spec changes on the `pm` branch (from inside `pm/`), not on feature branches.
 - Never `git add -f` anything under `pm/`. Never `rm -rf pm/`.
 
-Before implementing a feature: read its `spec.md` (and the parent EPIC's `spec.md`
-if applicable) and `test-cases.md`. Resolve open questions with the user before
-coding if they affect core design. Update `spec.md` if implementation reveals
-requirements need adjusting.
+Before you implement a feature, read its `spec.md` and `test-cases.md`. If a
+parent EPIC spec exists, read it too. Resolve questions about the core design
+with the user before you write code. If implementation shows that a requirement
+must change, update `spec.md`.
 
-New feature or EPIC: add an entry to `pm/FEATURES.md` and create the spec folder
-per the scheme in `pm/spec/README.md`.
+For each new feature, add an entry to `pm/FEATURES.md` and link to its `spec.md`.
 
 ## Commands
 
@@ -49,17 +49,16 @@ uv sync
 uv sync --dev
 uv run ruff check . --fix && uv run ruff format .
 uv run pytest
-python3 gerrit_changes_dashboard.py              # legacy shim
-python3 gerrit_changes_dashboard.py --init       # generate example config
-uv run gcd                                 # via entry point
-uv run gcd --init                          # generate example config
+uv run gcd
+uv run gcd --init  # generate example config
 ```
 
 ## Code Conventions
 
 Ruff enforces formatting and most style rules — run it and trust it. Beyond that:
 
-- Absolute imports only, grouped stdlib → third-party → local.
+- Group imports in this order: standard library, third-party, local. Relative
+  imports are permitted within the same package.
 - Type hints on all function signatures; PEP 604 unions (`str | None`).
 - `@dataclass` for data structures, `Protocol` for structural typing.
 - Catch specific exceptions with contextful messages
