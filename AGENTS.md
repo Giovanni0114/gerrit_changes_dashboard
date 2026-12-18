@@ -5,7 +5,10 @@
 > Challenge solutions that feel heavy, overcomplicated, or outdated.
 
 > [!IMPORTANT]
-> NEVER PUSH. Prefer amending a few commits over creating many with similar names.
+> NEVER PUSH to origin/master.
+> Create branches and use gh tool to create PRs.
+> Closing PRs are only  way that agent is alowed to add changes to master.
+> Prefer amending a few commits over creating many with similar names.
 > In terms of amend, prefer --no-edit.
 
 ## Project Overview
