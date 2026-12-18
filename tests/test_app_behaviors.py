@@ -14,7 +14,7 @@ from helpers import add, idx
 from gcd.core.config import Layout
 from gcd.core.models import ApprovalEntry, ChangeIdentifier
 from gcd.plugins.neo_comment_errors import CommentCatcher
-from gcd.tui.app import _store_result
+from gcd.tui.app import App, _store_result
 
 COMMENT_CATCHER_CONFIG = {
     "start_gate_message": "gate started",
@@ -73,6 +73,29 @@ def test_fetch_open_changes_emits_tracked_change(app):
     event, instance, emitted_change = app.plugin_manager.emit.call_args.args
     assert (event, instance) == ("new_change", "prod")
     assert emitted_change is change
+
+
+@pytest.mark.parametrize("already_tracked", [False, True], ids=["new", "already-tracked"])
+def test_fetch_open_changes_deduplicates_by_instance(
+    app: App, monkeypatch: pytest.MonkeyPatch, already_tracked: bool
+) -> None:
+    if already_tracked:
+        add(app, 789, instance="prod")
+        app.changes.save_changes()
+        app.changes.load_changes()
+    monkeypatch.setattr(app, "_start_refresh", lambda: None)
+    app.gerrit_comm.open_changes = [
+        {"number": 789, "currentPatchSet": {}},
+        {"number": 789, "currentPatchSet": {}},
+        {"number": 790, "wip": True, "currentPatchSet": {}},
+    ]
+
+    app.input.handle_key("f")
+
+    assert [change.id for change in app.changes.get_all()] == [
+        ChangeIdentifier(789, "prod"),
+        ChangeIdentifier(789, "staging"),
+    ]
 
 
 def test_projects_layout_handles_changes_without_project(app):
