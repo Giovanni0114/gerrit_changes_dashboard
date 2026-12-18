@@ -746,7 +746,7 @@ class App:
         results = self.gerrit_comm.query_open_changes(instance)
 
         added = 0
-        numbers_in_changes = {ch.number for ch in self.changes.get_all()}
+        tracked = {ch.id for ch in self.changes.get_all()}
 
         for change_data in results:
             if change_data.get("wip"):
@@ -757,14 +757,15 @@ class App:
             if not isinstance(number, int) or isinstance(number, bool) or number <= 0:
                 continue
 
-            if number in numbers_in_changes:
+            change_id = ChangeIdentifier(number, instance.name)
+            if change_id in tracked:
                 continue
 
             ch = TrackedChange(number=number, instance=instance.name)
             self.changes.append(ch)
             _store_result(ch, change_data, self.cache, self.plugin_manager)
             self.plugin_manager.emit("new_change", ch.instance, ch)
-            numbers_in_changes.add(number)
+            tracked.add(change_id)
             added += 1
 
         return added
