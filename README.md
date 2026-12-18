@@ -9,7 +9,7 @@ Terminal dashboard for monitoring Gerrit code review approvals, built with
 ## Features
 
 - Live-updating table with configurable refresh interval
-- Color-coded approval values (+2 green, +1 light green, 0 dim, -1 yellow, -2 red)
+- Color-coded approval values (+2 bold green, +1 green, 0 dim, -1 yellow, -2 bold red)
 - Clickable Gerrit change numbers (OSC 8 terminal hyperlinks)
 
 ## Installation
@@ -127,16 +127,20 @@ be queried, use an explicit selector to avoid an incomplete lookup.
 |-----|--------|
 | `r` | Refresh all changes from Gerrit |
 | `q` | Quit application |
-| `f` | Fetch all open changes you own from Gerrit and add them to tracking |
+| `a` | Add a change by number and Gerrit instance |
+| `f` | Query for open changes you own |
 | `Space` | Open change management menu |
 | `e` | Open editor submenu |
 
+`f` sends one query to each Gerrit instance with a configured email address. It
+skips work-in-progress (WIP) changes and adds only returned changes that the
+dashboard does not already track for that instance.
 
 ### Space + [Key] - Change Management
 
 | Keybind                 | Action                                    |
 | ---------               | --------                                  |
-| `Space` + `a`           | Add a new change by number + instance         |
+| `Space` + `a` + `<idx>` | Run plugin activation handlers for the selected changes |
 | `Space` + `w` + `<idx>` | Toggle waiting status                     |
 | `Space` + `d` + `<idx>` | Toggle disabled status                    |
 | `Space` + `x` + `<idx>` | Toggle deletion or manage deleted changes |
@@ -191,7 +195,7 @@ The dashboard manages tracked Gerrit changes via SSH queries and stores them per
 
 ```bash
 # For each tracked change:
-ssh [-p <port>] <host> gerrit query --format=json --all-approvals <number>
+ssh -x -p <port> <host> gerrit query --format=json --current-patch-set change:<number>
 ```
 
 ## Terminal notes
