@@ -7,18 +7,20 @@ notice terminal resizes itself since the thread no longer covers them.
 
 from __future__ import annotations
 
+import json
 import sys
 from io import StringIO
 from unittest.mock import MagicMock, call
 
 import pytest
+from conftest import FakeGerrit
 from rich.console import Console
 from rich.live import Live
 
 import gcd.tui.app as app_module
 from gcd.core.config import Layout
 from gcd.core.live_board import LiveBoard, LiveBoardError, lookup_row
-from gcd.core.models import TrackedChange
+from gcd.core.models import ApprovalEntry, TrackedChange
 
 
 def test_visual_update_forces_refresh_when_needed(app):
@@ -90,6 +92,49 @@ def test_live_snapshot_uses_same_row_data_as_paint(app, owner, monkeypatch):
 
     record = lookup_row(owner.changes_path, 1)
     assert (record["project"], record["subject"]) == ("old", "before refresh")
+
+
+def test_live_row_json_preserves_refresh_error(
+    app: app_module.App,
+    owner: LiveBoard,
+    fake_gerrit: FakeGerrit,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app.changes.append(
+        TrackedChange(
+            42,
+            "staging",
+            subject="Previous subject",
+            current_patchset_number=5,
+            approvals=[ApprovalEntry("Code-Review", "2", "Jane Reviewer")],
+        )
+    )
+    diagnostic = "Gerrit query timed out"
+    fake_gerrit.query_response = {"error": diagnostic}
+    app._bg_refresh()
+
+    monkeypatch.setenv("TERM", "xterm-256color")
+    output = StringIO()
+    console = Console(file=output, force_terminal=True, width=160)
+    with Live(console=console, screen=True, auto_refresh=False, redirect_stdout=False, redirect_stderr=False) as live:
+        app.needs_visual_update = True
+        app.visual_update_if_needed(live)
+        assert diagnostic in output.getvalue()
+
+        monkeypatch.setattr(sys, "argv", ["gcd", "--config", str(app.config.path), "board", "1", "--json"])
+        with pytest.raises(SystemExit) as exc:
+            app_module.main()
+    assert exc.value.code == 0
+    out, err = capsys.readouterr()
+    assert not err
+    (record,) = json.loads(out)
+    assert record["indices"] == [1]
+    assert _identity(record) == ("staging", 42)
+    assert record["subject"] == "Previous subject"
+    assert record["current_patchset_number"] == 5
+    assert record["approvals"] == [{"label": "Code-Review", "value": "2", "by": "Jane Reviewer"}]
+    assert record["error"] == diagnostic
 
 
 def test_live_snapshot_requires_a_terminal_display(app, owner):

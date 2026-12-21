@@ -602,7 +602,9 @@ class App:
         if self._live_board is not None:
             endpoints = {instance.name: [instance.host, str(instance.port)] for instance in self.config.instances}
             self._pending_live_rows = tuple(
-                json.dumps({**board_record(ch, ci_counts=count), "ssh_endpoint": endpoints.get(ch.instance)}).encode()
+                json.dumps(
+                    {**board_record(ch, error=ch.error, ci_counts=count), "ssh_endpoint": endpoints.get(ch.instance)}
+                ).encode()
                 for ch, count in zip(rows, row_counts, strict=True)
             )
 
