@@ -449,7 +449,7 @@ def test_store_result_maps_query_dict(app):
         },
     }
 
-    _store_result(ch, data, app.cache, app.plugin_manager)
+    _store_result(ch, data, app.cache, app.plugin_manager, source=app.config.default_instance)
 
     assert ch.subject == "Fix the bug"
     assert ch.project == "myproj"
@@ -470,8 +470,8 @@ def test_store_result_clears_waiting_when_first_approval_arrives(app):
         "currentPatchSet": {"approvals": [{"type": "Code-Review", "value": "2", "by": {"name": "Alice"}}]}
     }
 
-    _store_result(ch, no_approvals, app.cache, app.plugin_manager)
-    _store_result(ch, first_approval, app.cache, app.plugin_manager)
+    _store_result(ch, no_approvals, app.cache, app.plugin_manager, source=app.config.default_instance)
+    _store_result(ch, first_approval, app.cache, app.plugin_manager, source=app.config.default_instance)
 
     assert ch.waiting is False
     app.plugin_manager.emit.assert_any_call("status_changed", ch.instance, ch.id, ("waiting", False))
@@ -480,7 +480,13 @@ def test_store_result_clears_waiting_when_first_approval_arrives(app):
 def test_store_result_derives_status_flags(app):
     # TC-115
     abandoned = add(app, 1)
-    _store_result(abandoned, {"status": "ABANDONED", "currentPatchSet": {}}, app.cache, app.plugin_manager)
+    _store_result(
+        abandoned,
+        {"status": "ABANDONED", "currentPatchSet": {}},
+        app.cache,
+        app.plugin_manager,
+        source=app.config.default_instance,
+    )
     assert abandoned.abandoned is True
 
     submitted = add(app, 2)
@@ -489,18 +495,21 @@ def test_store_result_derives_status_flags(app):
         {"currentPatchSet": {"approvals": [{"type": "SUBM", "value": "1", "by": {"name": "x"}}]}},
         app.cache,
         app.plugin_manager,
+        source=app.config.default_instance,
     )
     assert submitted.submitted is True
 
     wip = add(app, 3)
-    _store_result(wip, {"wip": True, "currentPatchSet": {}}, app.cache, app.plugin_manager)
+    _store_result(
+        wip, {"wip": True, "currentPatchSet": {}}, app.cache, app.plugin_manager, source=app.config.default_instance
+    )
     assert wip.is_wip is True
 
 
 def test_store_result_records_error(app):
     # TC-116
     ch = add(app, 1, subject="kept")
-    _store_result(ch, {"error": "not found"}, app.cache, app.plugin_manager)
+    _store_result(ch, {"error": "not found"}, app.cache, app.plugin_manager, source=app.config.default_instance)
 
     assert ch.error == "not found"
     assert ch.subject == "kept"  # other fields untouched
@@ -806,6 +815,7 @@ def test_run_shutdown_saves_edits_from_first_write_with_a_cutoff(
                 {"currentPatchSet": {"approvals": [{"type": "Verified", "value": "+1", "by": {"name": "CI"}}]}},
                 app.cache,
                 app.plugin_manager,
+                source=app.config.default_instance,
             )
             if followup_fails:
                 raise OSError("follow-up write failed")

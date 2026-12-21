@@ -63,17 +63,23 @@ def _merge_identical_values(data: dict[str, list[TrackedChange]]):
     return result
 
 
+def _ssh_endpoint(instance: GerritInstance | None) -> tuple[str, str] | None:
+    return (instance.host, str(instance.port)) if instance is not None else None
+
+
 def _store_result(
-    ch: TrackedChange | None,
+    ch: TrackedChange,
     data: dict,
     cache: SshCache,
     plugin_manager: PluginManager,
+    *,
+    source: GerritInstance | None,
 ) -> None:
-    if ch is None:
-        return
-
     with plugin_manager.ctx.changes.background_update(ch) as accepted:
         if not accepted:
+            return
+        current = plugin_manager.ctx.config.get_instance_by_name(ch.instance)
+        if _ssh_endpoint(source) != _ssh_endpoint(current):
             return
         if "error" in data:
             ch.error = data["error"]
@@ -89,6 +95,8 @@ def _store_result(
         if stopped_waiting:
             ch.waiting = False
 
+        cache.cache(ch)
+
     # Plugins may perform I/O; do not keep a paint waiting for them.
     for approval in approvals:
         if approval not in old_approvals:
@@ -99,8 +107,6 @@ def _store_result(
 
     if submitted != was_submitted:
         plugin_manager.emit("status_changed", ch.instance, ch.id, ("submitted", submitted))
-
-    cache.cache(ch)
 
 
 class App:
@@ -149,11 +155,22 @@ class App:
 
         _log.info(f"app plugins: {self.plugin_manager.plugins_per_instance}")
 
-    def _sync_cache_with_changes(self, previous: tuple[TrackedChange, ...] = ()) -> None:
+    def _sync_cache_with_changes(
+        self, previous: tuple[TrackedChange, ...] = (), remapped: frozenset[str] = frozenset()
+    ) -> None:
         """Hydrate tracked changes from the cache, which may serve other boards."""
-        existing = {id(ch) for ch in previous}
+        existing = {id(ch): ch for ch in previous}
+        if remapped:
+            # Rows detached by this changes-file reload can still have local edits to save.
+            affected = existing | {id(ch): ch for ch in self.changes.get_all()}
+            for ch in affected.values():
+                if ch.instance in remapped:
+                    apply_gerrit_change(ch, {})
+                    ch.error = None
+
+        # Alias-keyed entries cannot identify the endpoint that produced them.
         for ch in self.changes.get_all():
-            if id(ch) not in existing:
+            if id(ch) not in existing and ch.instance not in remapped:
                 self.cache.hydrate(ch)
 
     def _resolve_index(self, rows: Index) -> list[TrackedChange]:
@@ -172,23 +189,22 @@ class App:
 
     # --- Query methods ---
 
-    def _query(self, ch: TrackedChange) -> tuple[TrackedChange | None, dict]:
-        instance = self.config.get_instance_by_name(ch.instance)
+    def _query(self, ch: TrackedChange) -> tuple[TrackedChange, dict, GerritInstance | None]:
+        with self._refresh_lock:
+            instance = self.config.get_instance_by_name(ch.instance)
         if instance is None:
-            with self._refresh_lock:
-                ch.error = f'unknown instance "{ch.instance}"'
             _log.warning("query skipped: unknown instance %r for change %s", ch.instance, ch.number)
-            return None, {}
+            return ch, {"error": f'unknown instance "{ch.instance}"'}, None
 
-        return ch, self.gerrit_comm.query_change(instance, str(ch.number))
+        return ch, self.gerrit_comm.query_change(instance, str(ch.number)), instance
 
     def _do_query(self, changes: list[TrackedChange]) -> None:
         if not changes:
             return
 
         with ThreadPoolExecutor(max_workers=len(changes) or 1) as pool:
-            for ch, data in pool.map(self._query, changes):
-                _store_result(ch, data, self.cache, self.plugin_manager)
+            for ch, data, source in pool.map(self._query, changes):
+                _store_result(ch, data, self.cache, self.plugin_manager, source=source)
 
     def query_active_changes(self) -> None:
         self._do_query(self.changes.get_running())
@@ -515,10 +531,10 @@ class App:
     # --- Display methods ---
 
     def make_tables(self) -> tuple[list[Table], list[ChangeIdentifier]]:
-        tables, rows, _ = self._make_tables_with_rows()
+        tables, rows, _, _ = self._make_tables_with_rows()
         return tables, [ch.id for ch in rows]
 
-    def _make_tables_with_rows(self) -> tuple[list[Table], list[TrackedChange], list[CiJobCounts | None]]:
+    def _make_tables_with_rows(self) -> tuple[list[Table], list[TrackedChange], list[CiJobCounts | None], AppConfig]:
         # Take the grouping and row data at the same point in the refresh.
         # Copy comments too, since background plugins may append to them.
         with self._refresh_lock:
@@ -527,8 +543,9 @@ class App:
                 for title, changes in self._table_sections()
             ]
             ci_counts = self._ci_counts
+            config = self.config
 
-        ci_instances = {instance.name: instance for instance in self.config.instances if instance.ci_mongodb_uri}
+        ci_instances = {instance.name: instance for instance in config.instances if instance.ci_mongodb_uri}
         selected_rows = self.input.selected_rows()
         selected_changes = self.input.selected_change_ids()
         cursor_row = self.input.cursor
@@ -559,7 +576,7 @@ class App:
             )
             rows.extend(changes)
             row_counts.extend((section_counts or {}).get(ch.id) for ch in changes)
-        return tables, rows, row_counts
+        return tables, rows, row_counts, config
 
     def _table_sections(self) -> list[tuple[str | None, list[TrackedChange]]]:
         changes = self.changes.get_all()
@@ -589,10 +606,10 @@ class App:
         """Build the display layout (header, optional prompt, table with hints in caption)."""
         header = build_header()
 
-        tables, rows, row_counts = self._make_tables_with_rows()
+        tables, rows, row_counts, config = self._make_tables_with_rows()
 
         footer = build_footer(
-            self.config,
+            config,
             self.status_msg,
             self.input.hints(),
             ssh_requests=self.gerrit_comm.ssh_request_count,
@@ -601,7 +618,7 @@ class App:
 
         self.changes.set_map([ch.id for ch in rows])
         if self._live_board is not None:
-            endpoints = {instance.name: [instance.host, str(instance.port)] for instance in self.config.instances}
+            endpoints = {instance.name: _ssh_endpoint(instance) for instance in config.instances}
             self._pending_live_rows = tuple(
                 json.dumps(
                     {**board_record(ch, error=ch.error, ci_counts=count), "ssh_endpoint": endpoints.get(ch.instance)}
@@ -611,7 +628,7 @@ class App:
 
         if prompt_msg is None:
             prompt_msg = self.input.prompt()
-        return build_layout(header, tables, footer, prompt=prompt_msg, show_header=self.config.show_header or False)
+        return build_layout(header, tables, footer, prompt=prompt_msg, show_header=config.show_header or False)
 
     def visual_update_if_needed(self, live: Live) -> None:
         if self.needs_visual_update:
@@ -803,7 +820,7 @@ class App:
 
             ch = TrackedChange(number=number, instance=instance.name)
             self.changes.append(ch)
-            _store_result(ch, change_data, self.cache, self.plugin_manager)
+            _store_result(ch, change_data, self.cache, self.plugin_manager, source=instance)
             self.plugin_manager.emit("new_change", ch.instance, ch)
             tracked.add(change_id)
             added += 1
@@ -992,9 +1009,15 @@ class App:
         if not force and not self.config.is_file_changed() and not changes_changed:
             return False
         try:
-            self.config.load_config()
+            config = AppConfig(self.config.path)
             with self._refresh_lock:
-                self._sync_cache_with_changes(previous_changes)
+                previous = {instance.name: _ssh_endpoint(instance) for instance in self.config.instances}
+                current = {instance.name: _ssh_endpoint(instance) for instance in config.instances}
+                remapped = frozenset(
+                    name for name in previous.keys() | current.keys() if previous.get(name) != current.get(name)
+                )
+                self._sync_cache_with_changes(previous_changes, remapped)
+                self.config = config
 
             self.status_msg = "[green]Config reloaded[/green]"
             _log.info(
