@@ -3,13 +3,12 @@ import shlex
 import subprocess
 import time
 import webbrowser
-from _thread import LockType
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 from queue import Empty, Queue
-from threading import Event, Lock, Thread, current_thread, main_thread
+from threading import Event, Thread, current_thread, main_thread
 from typing import Literal
 
 from rich.console import Console, Group
@@ -64,18 +63,24 @@ def _merge_identical_values(data: dict[str, list[TrackedChange]]):
     return result
 
 
+def _ssh_endpoint(instance: GerritInstance | None) -> tuple[str, str] | None:
+    return (instance.host, str(instance.port)) if instance is not None else None
+
+
 def _store_result(
-    ch: TrackedChange | None,
+    ch: TrackedChange,
     data: dict,
     cache: SshCache,
     plugin_manager: PluginManager,
     *,
-    refresh_lock: LockType | None = None,
+    source: GerritInstance | None,
 ) -> None:
-    if ch is None:
-        return
-
-    with refresh_lock if refresh_lock is not None else nullcontext():
+    with plugin_manager.ctx.changes.background_update(ch) as accepted:
+        if not accepted:
+            return
+        current = plugin_manager.ctx.config.get_instance_by_name(ch.instance)
+        if _ssh_endpoint(source) != _ssh_endpoint(current):
+            return
         if "error" in data:
             ch.error = data["error"]
             return
@@ -90,6 +95,8 @@ def _store_result(
         if stopped_waiting:
             ch.waiting = False
 
+        cache.cache(ch)
+
     # Plugins may perform I/O; do not keep a paint waiting for them.
     for approval in approvals:
         if approval not in old_approvals:
@@ -101,8 +108,6 @@ def _store_result(
     if submitted != was_submitted:
         plugin_manager.emit("status_changed", ch.instance, ch.id, ("submitted", submitted))
 
-    cache.cache(ch)
-
 
 class App:
     # Config/changes files are polled at most this often, independently of the
@@ -113,6 +118,7 @@ class App:
         self.config = config
         self.changes = Changes(live_board.changes_path if live_board is not None else config.changes_path)
         self.cache = SshCache(self.config.cache_path)
+        self._remapped_instances: set[str] = set()
         self.gerrit_comm = GerritCommunication(on_request_start=self._on_ssh_request_start)
         self.plugin_manager = PluginManager(self)
 
@@ -124,7 +130,7 @@ class App:
         self.refresh_done = Event()
         self.refresh_done.set()
         self.refresh_pending: bool = False
-        self._refresh_lock = Lock()
+        self._refresh_lock = self.changes.state_lock
         self._ci_counts: dict[tuple[GerritInstance, int, int], CiJobCounts] = {}
         self.seconds_since_refresh: float = 0.0
         self.seconds_since_config_poll: float = 0.0
@@ -150,10 +156,24 @@ class App:
 
         _log.info(f"app plugins: {self.plugin_manager.plugins_per_instance}")
 
-    def _sync_cache_with_changes(self) -> None:
+    def _sync_cache_with_changes(
+        self, previous: tuple[TrackedChange, ...] = (), remapped: frozenset[str] = frozenset()
+    ) -> None:
         """Hydrate tracked changes from the cache, which may serve other boards."""
+        existing = {id(ch): ch for ch in previous}
+        if remapped:
+            self._remapped_instances.update(remapped)
+            # A detached row can still return to the board carrying a plugin's edit.
+            affected = existing | {id(ch): ch for ch in self.changes.retained_changes()}
+            for ch in affected.values():
+                if ch.instance in remapped:
+                    apply_gerrit_change(ch, {})
+                    ch.error = None
+
+        # A later poll can introduce new rows, but the shared cache still has no endpoint provenance.
         for ch in self.changes.get_all():
-            self.cache.hydrate(ch)
+            if id(ch) not in existing and ch.instance not in self._remapped_instances:
+                self.cache.hydrate(ch)
 
     def _resolve_index(self, rows: Index) -> list[TrackedChange]:
         changes = self.changes.get_running() if rows.wildcard else rows.resolve(self.changes)
@@ -171,23 +191,22 @@ class App:
 
     # --- Query methods ---
 
-    def _query(self, ch: TrackedChange) -> tuple[TrackedChange | None, dict]:
-        instance = self.config.get_instance_by_name(ch.instance)
+    def _query(self, ch: TrackedChange) -> tuple[TrackedChange, dict, GerritInstance | None]:
+        with self._refresh_lock:
+            instance = self.config.get_instance_by_name(ch.instance)
         if instance is None:
-            with self._refresh_lock:
-                ch.error = f'unknown instance "{ch.instance}"'
             _log.warning("query skipped: unknown instance %r for change %s", ch.instance, ch.number)
-            return None, {}
+            return ch, {"error": f'unknown instance "{ch.instance}"'}, None
 
-        return ch, self.gerrit_comm.query_change(instance, str(ch.number))
+        return ch, self.gerrit_comm.query_change(instance, str(ch.number)), instance
 
     def _do_query(self, changes: list[TrackedChange]) -> None:
         if not changes:
             return
 
         with ThreadPoolExecutor(max_workers=len(changes) or 1) as pool:
-            for ch, data in pool.map(self._query, changes):
-                _store_result(ch, data, self.cache, self.plugin_manager, refresh_lock=self._refresh_lock)
+            for ch, data, source in pool.map(self._query, changes):
+                _store_result(ch, data, self.cache, self.plugin_manager, source=source)
 
     def query_active_changes(self) -> None:
         self._do_query(self.changes.get_running())
@@ -514,10 +533,10 @@ class App:
     # --- Display methods ---
 
     def make_tables(self) -> tuple[list[Table], list[ChangeIdentifier]]:
-        tables, rows, _ = self._make_tables_with_rows()
+        tables, rows, _, _ = self._make_tables_with_rows()
         return tables, [ch.id for ch in rows]
 
-    def _make_tables_with_rows(self) -> tuple[list[Table], list[TrackedChange], list[CiJobCounts | None]]:
+    def _make_tables_with_rows(self) -> tuple[list[Table], list[TrackedChange], list[CiJobCounts | None], AppConfig]:
         # Take the grouping and row data at the same point in the refresh.
         # Copy comments too, since background plugins may append to them.
         with self._refresh_lock:
@@ -526,8 +545,9 @@ class App:
                 for title, changes in self._table_sections()
             ]
             ci_counts = self._ci_counts
+            config = self.config
 
-        ci_instances = {instance.name: instance for instance in self.config.instances if instance.ci_mongodb_uri}
+        ci_instances = {instance.name: instance for instance in config.instances if instance.ci_mongodb_uri}
         selected_rows = self.input.selected_rows()
         selected_changes = self.input.selected_change_ids()
         cursor_row = self.input.cursor
@@ -558,7 +578,7 @@ class App:
             )
             rows.extend(changes)
             row_counts.extend((section_counts or {}).get(ch.id) for ch in changes)
-        return tables, rows, row_counts
+        return tables, rows, row_counts, config
 
     def _table_sections(self) -> list[tuple[str | None, list[TrackedChange]]]:
         changes = self.changes.get_all()
@@ -588,10 +608,10 @@ class App:
         """Build the display layout (header, optional prompt, table with hints in caption)."""
         header = build_header()
 
-        tables, rows, row_counts = self._make_tables_with_rows()
+        tables, rows, row_counts, config = self._make_tables_with_rows()
 
         footer = build_footer(
-            self.config,
+            config,
             self.status_msg,
             self.input.hints(),
             ssh_requests=self.gerrit_comm.ssh_request_count,
@@ -600,15 +620,17 @@ class App:
 
         self.changes.set_map([ch.id for ch in rows])
         if self._live_board is not None:
-            endpoints = {instance.name: [instance.host, str(instance.port)] for instance in self.config.instances}
+            endpoints = {instance.name: _ssh_endpoint(instance) for instance in config.instances}
             self._pending_live_rows = tuple(
-                json.dumps({**board_record(ch, ci_counts=count), "ssh_endpoint": endpoints.get(ch.instance)}).encode()
+                json.dumps(
+                    {**board_record(ch, error=ch.error, ci_counts=count), "ssh_endpoint": endpoints.get(ch.instance)}
+                ).encode()
                 for ch, count in zip(rows, row_counts, strict=True)
             )
 
         if prompt_msg is None:
             prompt_msg = self.input.prompt()
-        return build_layout(header, tables, footer, prompt=prompt_msg, show_header=self.config.show_header or False)
+        return build_layout(header, tables, footer, prompt=prompt_msg, show_header=config.show_header or False)
 
     def visual_update_if_needed(self, live: Live) -> None:
         if self.needs_visual_update:
@@ -661,19 +683,23 @@ class App:
             self.toggle_all_waiting()
 
         for ch in rows.resolve(self.changes):
-            ch.waiting = not ch.waiting
-            self.plugin_manager.emit("status_changed", ch.instance, ch.id, ("waiting", ch.waiting))
+            with self._refresh_lock:
+                waiting = not ch.waiting
+                ch.waiting = waiting
+            self.plugin_manager.emit("status_changed", ch.instance, ch.id, ("waiting", waiting))
 
     def toggle_all_waiting(self) -> None:
         if not (candidates := self.changes.get_active()):
             self.status_msg = "[dim]No active changes to toggle[/dim]"
             return
 
-        target = not all(ch.waiting for ch in candidates)
+        with self._refresh_lock:
+            target = not all(ch.waiting for ch in candidates)
         for ch in candidates:
-            if ch.waiting == target:
-                continue
-            ch.waiting = target
+            with self._refresh_lock:
+                if ch.waiting == target:
+                    continue
+                ch.waiting = target
             self.plugin_manager.emit("status_changed", ch.instance, ch.id, ("waiting", target))
 
     def toggle_deleted(self, rows: Index) -> None:
@@ -751,10 +777,10 @@ class App:
     def purge_deleted(self) -> None:
         count_before = self.changes.count()
         self.changes.remove_all_deleted()
-        deleted_hashes = count_before - self.changes.count()
+        removed = count_before - self.changes.count()
 
-        if deleted_hashes > 0:
-            self.status_msg = f"[red]{deleted_hashes} change(s) permanently removed[/red]"
+        if removed > 0:
+            self.status_msg = f"[red]Purge requested for {removed} change(s)[/red]"
         else:
             self.status_msg = "[dim]Nothing to purge[/dim]"
 
@@ -796,7 +822,7 @@ class App:
 
             ch = TrackedChange(number=number, instance=instance.name)
             self.changes.append(ch)
-            _store_result(ch, change_data, self.cache, self.plugin_manager)
+            _store_result(ch, change_data, self.cache, self.plugin_manager, source=instance)
             self.plugin_manager.emit("new_change", ch.instance, ch)
             tracked.add(change_id)
             added += 1
@@ -831,7 +857,8 @@ class App:
             self.plugin_manager.emit("new_comment", ch.instance, ch.id, text)
 
     def _add_comment(self, ch: TrackedChange, text: str) -> None:
-        ch.comments = [*ch.comments, text]
+        with self._refresh_lock:
+            ch.comments = [*ch.comments, text]
 
     def replace_all_comments(self, rows: Index, text: str) -> None:
         for ch in self._resolve_index_for_all(rows):
@@ -840,7 +867,8 @@ class App:
             self.plugin_manager.emit("new_comment", ch.instance, ch.id, text)
 
     def _replace_all_comments(self, ch: TrackedChange, text: str) -> None:
-        ch.comments = [text]
+        with self._refresh_lock:
+            ch.comments = [text]
 
     def edit_last_comment(self, rows: Index, text: str) -> None:
         for ch in self._resolve_index_for_all(rows):
@@ -849,32 +877,35 @@ class App:
             self.plugin_manager.emit("new_comment", ch.instance, ch.id, text)
 
     def _edit_last_comment(self, ch: TrackedChange, text: str) -> None:
-        if ch.comments:
-            new = list(ch.comments)
-            new[-1] = text
-            ch.comments = new
+        with self._refresh_lock:
+            if ch.comments:
+                new = list(ch.comments)
+                new[-1] = text
+                ch.comments = new
 
     def delete_comment(self, rows: Index, comment_idx: Index) -> None:
         for ch in self._resolve_index_for_all(rows):
             self._delete_comment(ch, comment_idx)
 
     def _delete_comment(self, ch: TrackedChange, comment_idx: Index) -> None:
-        if comment_idx.wildcard:
-            ch.comments = [com for com in ch.comments if com.startswith("#")]
-            return
+        with self._refresh_lock:
+            if comment_idx.wildcard:
+                ch.comments = [com for com in ch.comments if com.startswith("#")]
+                return
 
-        new = list(ch.comments)
-        for idx in sorted([i - 1 for i in comment_idx.values], reverse=True):
-            if 0 <= idx < len(new):
-                new.pop(idx)
-        ch.comments = new
+            new = list(ch.comments)
+            for idx in sorted([i - 1 for i in comment_idx.values], reverse=True):
+                if 0 <= idx < len(new):
+                    new.pop(idx)
+            ch.comments = new
 
     def delete_comment_all_tags(self, rows: Index) -> None:
         for ch in self._resolve_index_for_all(rows):
             self._delete_comment_all_tags(ch)
 
     def _delete_comment_all_tags(self, ch: TrackedChange) -> None:
-        ch.comments = [com for com in ch.comments if not com.startswith("#")]
+        with self._refresh_lock:
+            ch.comments = [com for com in ch.comments if not com.startswith("#")]
 
     def last_comment(self, row: Index) -> str | None:
         """Return the last comment of the single change addressed by ``row``, or None."""
@@ -970,9 +1001,9 @@ class App:
         """Check both files for changes and reload if needed. Returns True if either was reloaded."""
         try:
             self.cache.save_file()
-            changes_changed = self.changes.is_file_changed()
-            self.changes.save_changes()
-            changes_changed = changes_changed or self.changes.had_external_merge
+            with self._refresh_lock:
+                previous_changes = self.changes.retained_changes()
+            changes_changed = self.changes.refresh_changes()
         except Exception as exc:
             self.status_msg = f"[red]Config error: {exc}[/red]"
             _log.error("config reload failed: %s", exc)
@@ -981,9 +1012,15 @@ class App:
         if not force and not self.config.is_file_changed() and not changes_changed:
             return False
         try:
-            self.config.load_config()
-            self.changes.load_changes()
-            self._sync_cache_with_changes()
+            config = AppConfig(self.config.path)
+            with self._refresh_lock:
+                previous = {instance.name: _ssh_endpoint(instance) for instance in self.config.instances}
+                current = {instance.name: _ssh_endpoint(instance) for instance in config.instances}
+                remapped = frozenset(
+                    name for name in previous.keys() | current.keys() if previous.get(name) != current.get(name)
+                )
+                self._sync_cache_with_changes(previous_changes, remapped)
+                self.config = config
 
             self.status_msg = "[green]Config reloaded[/green]"
             _log.info(
@@ -1054,7 +1091,7 @@ class App:
         finally:
             self._live = None
             try:
-                self.changes.save_changes()
+                self.changes.save_changes_on_exit()
             except Exception as exc:
                 self.exit_msg = f"Failed to save changes: {exc}."
                 _log.error("final save failed: %s", exc)
