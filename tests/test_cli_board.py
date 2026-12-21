@@ -15,6 +15,7 @@ from gcd.cli.board import run
 from gcd.cli.query import render_table
 from gcd.core.cache import SshCache
 from gcd.core.ci_jobs import CiJobCounts
+from gcd.core.config import AppConfig
 from gcd.core.live_board import LiveBoard
 from gcd.core.models import ApprovalEntry, TrackedChange
 from gcd.core.ssh import SSHCommunication, SshResult
@@ -266,6 +267,128 @@ def test_board_keeps_a_displayed_row_until_the_tui_repaints(config, capsys):
     assert (record["indices"], record["number"], record["subject"]) == ([1], 42, "Still displayed")
 
 
+@pytest.mark.parametrize("reload", [False, True], ids=["cached", "reload"])
+def test_board_skips_live_rows_from_a_different_endpoint(
+    config: AppConfig, capsys: pytest.CaptureFixture[str], reload: bool
+) -> None:
+    tui_path = config.path.with_name("tui.toml")
+    tui_path.write_text(
+        config.path.read_text()
+        .replace("./cache.json", "./tui-cache.json")
+        .replace("gerrit.example.com", "other-gerrit.example.com")
+        .replace("[instance.prod]", '[instance.prod]\nci_mongodb_uri = "mongodb://other-ci.example.com"')
+        .replace("[instance.staging]", '[instance.staging]\nci_mongodb_uri = "mongodb://staging-ci.example.com"')
+    )
+    tui_config = AppConfig(tui_path)
+    cli_entries = ({"instance": "prod", "number": 42}, {"instance": "staging", "number": 43})
+    _track(config, *cli_entries, {"instance": "prod", "number": 44}, {"instance": "staging", "number": 45})
+    _cache(
+        tui_config,
+        TrackedChange(42, "prod", subject="Other server's change", current_patchset_number=4),
+        TrackedChange(43, "staging", subject="Displayed staging change", current_patchset_number=4),
+        TrackedChange(44, "prod", subject="Other server's live-only change"),
+        TrackedChange(45, "staging", subject="Matching live-only change"),
+    )
+    _cache(
+        config,
+        TrackedChange(42, "prod", subject="CLI cached prod", current_patchset_number=4),
+        TrackedChange(43, "staging", subject="CLI cached staging", current_patchset_number=4),
+    )
+
+    comm = (
+        FakeBoardGerrit(
+            {
+                ("prod", "42"): _gerrit_change(42, "CLI refreshed prod"),
+                ("staging", "43"): _gerrit_change(43, "CLI refreshed staging"),
+            }
+        )
+        if reload
+        else FailIfCalledGerrit()
+    )
+    with LiveBoard(tui_config.changes_path) as owner:
+        tui = app_module.App(tui_config, live_board=owner)
+        prod, staging = tui_config.instances
+        tui._ci_counts = {
+            (prod, 42, 4): CiJobCounts(passed=0, running=9, failed=0, job_names={"running": ["Other server's CI"]}),
+            (staging, 43, 4): CiJobCounts(passed=1, running=2, failed=0),
+        }
+        tui.build()
+        owner.publish(tui._pending_live_rows)
+        _track(config, *cli_entries)  # The TUI has not yet repainted after the removals.
+
+        assert run(config, _args(json_output=True, reload=reload), comm=comm) == 0
+
+    records = json.loads(capsys.readouterr().out)
+    assert [
+        (row["instance"], row["number"], row["indices"], row["subject"], row["ci_running_jobs"]) for row in records
+    ] == [
+        ("staging", 43, [2], "CLI refreshed staging" if reload else "CLI cached staging", None if reload else 2),
+        ("staging", 45, [4], "Matching live-only change", None),
+        ("prod", 42, [], "CLI refreshed prod" if reload else "CLI cached prod", None),
+    ]
+    assert "ci_job_names" not in records[-1]
+
+
+@pytest.mark.parametrize("reload", [False, True], ids=["cached", "reload"])
+def test_board_skips_live_rows_with_null_endpoints(
+    config: AppConfig, capsys: pytest.CaptureFixture[str], reload: bool
+) -> None:
+    _track(config, {"instance": "prod", "number": 42}, {"instance": "prod", "number": 43})
+    _cache(config, *(TrackedChange(number, "prod", current_patchset_number=4) for number in (42, 43)))
+    comm = (
+        FakeBoardGerrit({("prod", str(number)): _gerrit_change(number, "Refreshed") for number in (42, 43)})
+        if reload
+        else FailIfCalledGerrit()
+    )
+
+    with LiveBoard(config.changes_path) as owner:
+        owner.publish(
+            (
+                b'{"instance":"prod","number":42,"ssh_endpoint":null,"current_patchset_number":4,"ci_running_jobs":9}',
+                b'{"instance":"retired","number":44,"ssh_endpoint":null,"ci_running_jobs":null}',
+                b'{"instance":"prod","number":43,"ssh_endpoint":["gerrit.example.com","22"]}',
+            )
+        )
+        assert run(config, _args(json_output=True, reload=reload), comm=comm) == 0
+
+    records = json.loads(capsys.readouterr().out)
+    assert [(row["number"], row["indices"], row["ci_running_jobs"]) for row in records] == [
+        (43, [3], None),
+        (42, [], None),
+    ]
+
+
+def test_reload_ignores_stale_tui_error_on_live_only_row(config: AppConfig, capsys: pytest.CaptureFixture[str]) -> None:
+    current_change = {"instance": "prod", "number": 43}
+    _track(config, {"instance": "prod", "number": 42}, current_change)
+    comm = FakeBoardGerrit({("prod", "43"): _gerrit_change(43, "Refreshed")})
+
+    with LiveBoard(config.changes_path) as owner:
+        owner.publish(
+            (
+                b'{"instance":"prod","number":42,"ssh_endpoint":["gerrit.example.com","22"],'
+                b'"subject":"Still displayed","error":"Previous TUI refresh failed"}',
+                b'{"instance":"prod","number":43,"ssh_endpoint":["gerrit.example.com","22"]}',
+            )
+        )
+        _track(config, current_change)  # Row 1 was removed but is still painted.
+
+        status = run(config, _args(json_output=True, reload=True), comm=comm)
+        out, err = capsys.readouterr()
+        assert status == 0, out
+        assert not err
+        records = json.loads(out)
+        assert [(row["number"], row["indices"], row["subject"]) for row in records] == [
+            (42, [1], "Still displayed"),
+            (43, [2], "Refreshed"),
+        ]
+        assert all("error" not in row for row in records)
+
+        assert run(config, argparse.Namespace(row_index=1, json=True)) == 0
+        (row,) = json.loads(capsys.readouterr().out)
+        assert row["error"] == "Previous TUI refresh failed"
+
+
 def test_cached_json_uses_normalized_schema(config, capsys):
     _track(config, {"number": 101, "instance": "prod", "comments": ["Follow up\nwith reviewer", "#release"]})
     _cache(
@@ -348,8 +471,6 @@ def test_board_uses_live_ci_counts_only_for_matching_patchsets(config, capsys):
 
 
 def test_reload_queries_ci_for_the_refreshed_patchset(config_path, monkeypatch, capsys):
-    from gcd.core.config import AppConfig
-
     config_path.write_text(
         config_path.read_text().replace(
             "[instance.prod]", '[instance.prod]\nci_mongodb_uri = "mongodb://reports.example.com"'

@@ -63,9 +63,30 @@ def validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> 
         parser.error(f"{option} cannot be used with INDEX")
 
 
-def _with_indices(records: list[dict], live_rows: list[dict]) -> list[dict]:
+def _live_assignments(config: AppConfig) -> list[tuple[int, dict]]:
+    try:
+        rows = lookup_rows(config.changes_path)
+    except LiveBoardError:
+        return []
+
+    endpoints = {instance.name: [instance.host, str(instance.port)] for instance in config.instances}
+    assignments = []
+    for index, row in enumerate(rows, 1):
+        # Older snapshots omit the key; explicit null means the TUI had no endpoint.
+        if "ssh_endpoint" in row:
+            endpoint = row["ssh_endpoint"]
+            if endpoint is None or endpoint != endpoints.get(row["instance"]):
+                continue
+        # Full-list errors come from the CLI's cache check or reload.
+        row.pop("error", None)
+        row.pop("ci_job_details", None)
+        assignments.append((index, row))
+    return assignments
+
+
+def _with_indices(records: list[dict], live_assignments: list[tuple[int, dict]]) -> list[dict]:
     displayed: dict[ChangeIdentifier, dict] = {}
-    for index, row in enumerate(live_rows, 1):
+    for index, row in live_assignments:
         change = ChangeIdentifier(row["number"], row["instance"])
         displayed.setdefault(change, {**row, "indices": []})["indices"].append(index)
 
@@ -220,10 +241,10 @@ def _refresh_ci(config: AppConfig, changes: list[TrackedChange], records: list[d
                 record["ci_job_names"] = count.job_names
 
 
-def _use_live_ci(changes: list[TrackedChange], records: list[dict], live_rows: list[dict]) -> None:
+def _use_live_ci(changes: list[TrackedChange], records: list[dict], live_assignments: list[tuple[int, dict]]) -> None:
     rows_by_patchset = {
         (row["instance"], row["number"], row["current_patchset_number"]): row
-        for row in live_rows
+        for _, row in live_assignments
         if row.get("current_patchset_number") is not None
     }
     for ch, record in zip(changes, records, strict=True):
@@ -333,14 +354,9 @@ def _show_row(
 
 def _load_board(config: AppConfig, reload: bool, comm: GerritCommunication | None) -> list[dict]:
     changes = Changes(config.changes_path).get_all()
-    try:
-        live_rows = lookup_rows(config.changes_path)
-    except LiveBoardError:
-        live_rows = []
-    for row in live_rows:
-        row.pop("ci_job_details", None)
+    live_assignments = _live_assignments(config)
     if not changes:
-        return _with_indices([], live_rows)
+        return _with_indices([], live_assignments)
     cache = SshCache(config.cache_path)
     for ch in changes:
         cache.hydrate(ch)
@@ -350,8 +366,8 @@ def _load_board(config: AppConfig, reload: bool, comm: GerritCommunication | Non
         _refresh_ci(config, changes, records)
     else:
         records = [board_record(ch, None if cache.has(ch) else "no cached data; run board --reload") for ch in changes]
-        _use_live_ci(changes, records, live_rows)
-    return _with_indices(records, live_rows)
+        _use_live_ci(changes, records, live_assignments)
+    return _with_indices(records, live_assignments)
 
 
 def run(
