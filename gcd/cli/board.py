@@ -198,6 +198,8 @@ def _render_details(console: Console, record: dict) -> None:
         Text.assemble((f"{label}: ", "bold"), (str(value) if value not in (None, "") else "—", styles.get(label, "")))
         for label, value in fields
     ]
+    if error := record.get("error"):
+        metadata.append(Text(f"Error: {error}", style="red"))
     comments = [board_comments.linked_text(comment) for comment in record.get("comments") or []]
     votes = []
     for approval in record.get("approvals") or []:
