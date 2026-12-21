@@ -1,15 +1,17 @@
-import argparse
-import json
-import sys
+import re
 from datetime import UTC, datetime
 
 from rich.console import Console
+from rich.panel import Panel
+from rich.style import Style
 from rich.text import Text
 
-from gcd.cli.board_selector import resolve_instance
 from gcd.core.config import AppConfig
-from gcd.core.gerrit import GerritCommunication, GerritQueryError, JsonRecord
+from gcd.core.gerrit import GerritCommunication, JsonRecord
 from gcd.core.models import CommentRecord
+
+_URL = re.compile(r"https?://[^\s<>]+")
+_MESSAGE_PATCH_SET = re.compile(r"^Patch Set ([0-9]+):")
 
 
 def _records(parent: JsonRecord, field: str) -> list[JsonRecord]:
@@ -52,9 +54,20 @@ def _comment(record: JsonRecord, patch_set: int | None = None) -> CommentRecord:
     return entry
 
 
-def _comment_entries(change: JsonRecord) -> list[CommentRecord]:
+def _comment_entries(change: JsonRecord, all_comments: bool) -> list[CommentRecord]:
     entries = [_comment(record) for record in _records(change, "comments")]
     patch_sets = sorted(_records(change, "patchSets"), key=_patch_set_number)
+    if not all_comments and (entries or patch_sets):
+        current = change.get("currentPatchSet")
+        if not isinstance(current, dict):
+            raise ValueError("Invalid Gerrit response: missing current patch set")
+        number = _patch_set_number(current)
+        entries = [
+            entry
+            for entry in entries
+            if (match := _MESSAGE_PATCH_SET.match(entry["message"])) and int(match.group(1)) == number
+        ]
+        patch_sets = [patch_set for patch_set in patch_sets if _patch_set_number(patch_set) == number]
     for patch_set in patch_sets:
         number = _patch_set_number(patch_set)
         entries.extend(_comment(record, number) for record in _records(patch_set, "comments"))
@@ -70,10 +83,19 @@ def _display_timestamp(value: object) -> str:
     return str(value)
 
 
-def _render(console: Console, instance: str, number: int, entries: list[CommentRecord]) -> None:
-    console.print(Text(f"Comments for {instance}:{number}", style="bold"))
+def linked_text(value: str) -> Text:
+    text = Text(value)
+    for match in _URL.finditer(text.plain):
+        url = match.group().rstrip(".,;:")
+        while url.endswith(")") and url.count(")") > url.count("("):
+            url = url[:-1]
+        text.stylize(Style(link=url), match.start(), match.start() + len(url))
+    return text
+
+
+def render(console: Console, entries: list[CommentRecord]) -> None:
+    console.print(Panel("Published Gerrit comments" if entries else "No published comments.", expand=False))
     if not entries:
-        console.print("No published comments.")
         return
 
     for entry in entries:
@@ -93,31 +115,27 @@ def _render(console: Console, instance: str, number: int, entries: list[CommentR
 
         console.print()
         console.print(Text(f"{author or 'Unknown author'} · {context}", style="bold"))
-        console.print(Text(str(entry["message"])), soft_wrap=not console.is_terminal)
+        console.print(linked_text(str(entry["message"])), soft_wrap=not console.is_terminal)
 
 
-def run(
+def fetch(
     config: AppConfig,
-    args: argparse.Namespace,
+    row: dict,
     comm: GerritCommunication | None = None,
-    console: Console | None = None,
-) -> int:
-    _, number = args.selector
-    target = str(number)
+    *,
+    all_comments: bool = False,
+) -> list[CommentRecord]:
+    instance_name, number = row["instance"], row["number"]
+    instance = config.get_instance_by_name(instance_name)
+    if instance is None:
+        raise ValueError(f"Unknown Gerrit instance {instance_name!r}")
+    endpoint = row.get("ssh_endpoint")
+    if endpoint is None:
+        raise ValueError("The TUI row has no SSH endpoint; restart the TUI with this version of gcd")
+    if endpoint != [instance.host, str(instance.port)]:
+        raise ValueError(f"SSH endpoint for {instance_name!r} differs from the TUI; use its config file")
     communication = comm if comm is not None else GerritCommunication()
-    try:
-        instance = resolve_instance(config, communication, args.selector)
-        target = f"{instance.name}:{number}"
-        change = communication.lookup_change_by_number(instance, number, include_comments=True)
-        if change is None:
-            raise ValueError("Change not found")
-        entries = _comment_entries(change)
-    except (GerritQueryError, ValueError) as ex:
-        print(f"gcd board comments: {target}: {ex}", file=sys.stderr)
-        return 1
-
-    if args.comments_json:
-        print(json.dumps({"instance": instance.name, "number": number, "comments": entries}, indent=2))
-    else:
-        _render(console or Console(), instance.name, number, entries)
-    return 0
+    change = communication.lookup_change_by_number(instance, number, include_comments=True)
+    if change is None:
+        raise ValueError(f"Change {number} not found on {instance_name}")
+    return _comment_entries(change, all_comments)

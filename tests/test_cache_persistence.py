@@ -10,6 +10,7 @@ import json
 
 from gcd.core.cache import SshCache
 from gcd.core.models import TrackedChange
+from gcd.tui.app import App
 
 
 def test_save_is_noop_right_after_load(tmp_path):
@@ -39,6 +40,28 @@ def test_save_is_noop_on_second_call(tmp_path):
 
     assert cache.save_file() is True
     assert cache.save_file() is False  # nothing changed since the last write
+
+
+def test_shared_cache_merges_writes_from_independent_boards(tmp_path):
+    path = tmp_path / "cache.json"
+    first = SshCache(path)
+    second = SshCache(path)
+    first.cache(TrackedChange(number=1, instance="prod", subject="first board"))
+    second.cache(TrackedChange(number=2, instance="prod", subject="second board"))
+
+    assert first.save_file()
+    assert second.save_file()
+    assert set(json.loads(path.read_text())) == {"1:prod", "2:prod"}
+
+
+def test_opening_board_does_not_evict_other_board_cache_entries(config):
+    other = TrackedChange(number=2, instance="prod", subject="other board")
+    writer = SshCache(config.cache_path)
+    writer.cache(other)
+    writer.save_file()
+
+    App(config).cache.save_file()
+    assert SshCache(config.cache_path).has(other)
 
 
 def test_evict_removing_entries_marks_dirty(tmp_path):

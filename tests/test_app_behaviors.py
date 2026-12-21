@@ -1,18 +1,28 @@
 """TC-101..116 — core behaviour driven through App / AppContext.
 
-SSH is the ``fake_gerrit`` spy; assertions are on Changes/TrackedChange state
-and on which gerrit_comm methods were invoked. Rendering is never touched.
+SSH is the ``fake_gerrit`` spy; assertions are on tracked state, live rows,
+and which gerrit_comm methods were invoked.
 """
 
 from __future__ import annotations
 
+import json
+import os
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
+from threading import Event
 from unittest.mock import MagicMock
+from weakref import ref
 
 import pytest
 from helpers import add, idx
 
-from gcd.core.config import Layout
-from gcd.core.models import ApprovalEntry, ChangeIdentifier
+from gcd.core import changes as changes_module
+from gcd.core.config import AppConfig, Layout
+from gcd.core.live_board import LiveBoard, lookup_rows
+from gcd.core.models import ApprovalEntry, ChangeIdentifier, GerritInstance, TrackedChange
 from gcd.plugins.neo_comment_errors import CommentCatcher
 from gcd.tui.app import App, _store_result
 
@@ -231,6 +241,16 @@ def test_fetch_comments_returns_error_for_missing_instance(app):
 # --- delete / restore lifecycle ---
 
 
+def test_purge_status_does_not_claim_the_change_is_already_saved(app: App) -> None:
+    add(app, 42, deleted=True)
+    assert app.changes.save_changes()
+
+    app.purge_deleted()
+
+    assert "Purge requested for 1 change(s)" in app.status_msg
+    assert json.loads(app.changes.path.read_text()) == [{"number": 42, "instance": "prod", "deleted": True}]
+
+
 def test_delete_all_submitted_marks_only_submitted(app):
     # TC-107
     submitted = add(app, 1, submitted=True)
@@ -430,7 +450,7 @@ def test_store_result_maps_query_dict(app):
         },
     }
 
-    _store_result(ch, data, app.cache, app.plugin_manager)
+    _store_result(ch, data, app.cache, app.plugin_manager, source=app.config.default_instance)
 
     assert ch.subject == "Fix the bug"
     assert ch.project == "myproj"
@@ -451,8 +471,8 @@ def test_store_result_clears_waiting_when_first_approval_arrives(app):
         "currentPatchSet": {"approvals": [{"type": "Code-Review", "value": "2", "by": {"name": "Alice"}}]}
     }
 
-    _store_result(ch, no_approvals, app.cache, app.plugin_manager)
-    _store_result(ch, first_approval, app.cache, app.plugin_manager)
+    _store_result(ch, no_approvals, app.cache, app.plugin_manager, source=app.config.default_instance)
+    _store_result(ch, first_approval, app.cache, app.plugin_manager, source=app.config.default_instance)
 
     assert ch.waiting is False
     app.plugin_manager.emit.assert_any_call("status_changed", ch.instance, ch.id, ("waiting", False))
@@ -461,7 +481,13 @@ def test_store_result_clears_waiting_when_first_approval_arrives(app):
 def test_store_result_derives_status_flags(app):
     # TC-115
     abandoned = add(app, 1)
-    _store_result(abandoned, {"status": "ABANDONED", "currentPatchSet": {}}, app.cache, app.plugin_manager)
+    _store_result(
+        abandoned,
+        {"status": "ABANDONED", "currentPatchSet": {}},
+        app.cache,
+        app.plugin_manager,
+        source=app.config.default_instance,
+    )
     assert abandoned.abandoned is True
 
     submitted = add(app, 2)
@@ -470,18 +496,21 @@ def test_store_result_derives_status_flags(app):
         {"currentPatchSet": {"approvals": [{"type": "SUBM", "value": "1", "by": {"name": "x"}}]}},
         app.cache,
         app.plugin_manager,
+        source=app.config.default_instance,
     )
     assert submitted.submitted is True
 
     wip = add(app, 3)
-    _store_result(wip, {"wip": True, "currentPatchSet": {}}, app.cache, app.plugin_manager)
+    _store_result(
+        wip, {"wip": True, "currentPatchSet": {}}, app.cache, app.plugin_manager, source=app.config.default_instance
+    )
     assert wip.is_wip is True
 
 
 def test_store_result_records_error(app):
     # TC-116
     ch = add(app, 1, subject="kept")
-    _store_result(ch, {"error": "not found"}, app.cache, app.plugin_manager)
+    _store_result(ch, {"error": "not found"}, app.cache, app.plugin_manager, source=app.config.default_instance)
 
     assert ch.error == "not found"
     assert ch.subject == "kept"  # other fields untouched
@@ -494,3 +523,388 @@ def test_last_comment_returns_last_or_none(app):
 
     assert app.last_comment(idx(1)) == "two"
     assert app.last_comment(idx(2)) is None
+
+
+# --- concurrent persistence & reload ---
+
+
+@pytest.fixture
+def background_approval(app, fake_gerrit) -> None:
+    install_comment_catcher(app, initialize=True)
+    fake_gerrit.query_response = {
+        "currentPatchSet": {
+            "number": 1,
+            "approvals": [{"type": "Verified", "value": "+1", "by": {"name": "CI"}}],
+        },
+    }
+    fake_gerrit.comments_response = [{"message": "gate started https://ci.example/1"}]
+
+
+@pytest.mark.parametrize("poll", [False, True], ids=["save", "external-poll"])
+def test_approval_and_plugin_note_during_write_survive_next_save(
+    app: App, monkeypatch: pytest.MonkeyPatch, background_approval: None, poll: bool
+) -> None:
+    change = add(app, 1, waiting=True)
+    assert app.changes.save_changes()
+    app.add_comment(idx(1), "local note")
+    if poll:
+        app.changes.path.write_text(
+            json.dumps([{"number": 1, "instance": "prod", "waiting": True}, {"number": 2, "instance": "prod"}])
+        )
+
+    write_json = changes_module.write_json
+    with ThreadPoolExecutor(max_workers=1) as background:
+
+        def write_during_refresh(path: Path, data: list[dict] | dict) -> None:
+            background.submit(app.query_active_changes).result(timeout=2)
+            write_json(path, data)
+
+        with monkeypatch.context() as patches:
+            patches.setattr(changes_module, "write_json", write_during_refresh)
+            save = app.reload_config if poll else app.changes.save_changes
+            assert save()
+
+    assert app.changes.get_all()[0] is change
+    assert not change.waiting
+    assert change.comments == ["local note", "Gate started at https://ci.example/1"]
+    assert app.changes.has_any_modified_changes()
+    assert app.changes.save_changes()
+    expected = [{"number": 1, "instance": "prod", "comments": ["local note", "Gate started at https://ci.example/1"]}]
+    if poll:
+        expected.append({"number": 2, "instance": "prod"})
+    assert json.loads(app.changes.path.read_text()) == expected
+
+
+def test_approval_and_plugin_note_during_external_read_survive_poll(
+    app: App, monkeypatch: pytest.MonkeyPatch, background_approval: None
+) -> None:
+    change = add(app, 1, waiting=True)
+    assert app.changes.save_changes()
+    app.changes.path.write_text(
+        json.dumps(
+            [
+                {"number": 1, "instance": "prod", "waiting": True, "comments": ["disk note"]},
+                {"number": 2, "instance": "prod"},
+            ]
+        )
+    )
+    read_changes = changes_module._read_changes
+    with ThreadPoolExecutor(max_workers=1) as background:
+
+        def read_during_refresh(path: Path) -> tuple[list[TrackedChange], tuple[int, int, int]]:
+            entries = read_changes(path)
+            background.submit(app.query_active_changes).result(timeout=2)
+            return entries
+
+        with monkeypatch.context() as patches:
+            patches.setattr(changes_module, "_read_changes", read_during_refresh)
+            assert app.reload_config()
+
+    assert app.changes.get_all()[0] is change
+    assert not change.waiting
+    assert change.comments == ["disk note", "Gate started at https://ci.example/1"]
+    app.changes.save_changes()
+    assert json.loads(app.changes.path.read_text()) == [
+        {"number": 1, "instance": "prod", "comments": ["disk note", "Gate started at https://ci.example/1"]},
+        {"number": 2, "instance": "prod"},
+    ]
+
+
+def test_comment_catcher_note_survives_poll_after_the_plugin_releases_unmatched_row(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plugin = install_comment_catcher(app, initialize=True)
+    original = ref(add(app, 42, comments=["base"]))
+    add(app, 42, comments=["base"])
+    assert app.changes.save_changes()
+    fetching = Event()
+    release_fetch = Event()
+
+    def blocked_fetch(_instance: GerritInstance, _change_id: str) -> list[dict[str, object]]:
+        fetching.set()
+        assert release_fetch.wait(timeout=3)
+        return [{"message": "gate started https://ci.example/1"}]
+
+    monkeypatch.setattr(app.gerrit_comm, "query_change_comments", blocked_fetch)
+    duplicate = {"number": 42, "instance": "prod", "comments": ["base"]}
+    edited = {**duplicate, "comments": ["disk edit"]}
+    with ThreadPoolExecutor(max_workers=1) as background:
+        approval = ApprovalEntry("Verified", "+1", "CI")
+        finished = background.submit(plugin.on_new_approval, ChangeIdentifier(42, "prod"), approval)
+        try:
+            assert fetching.wait(timeout=3)
+            app.changes.path.write_text(json.dumps([edited, duplicate]))
+            assert app.reload_config()
+            assert original() is not None
+            assert all(ch is not original() for ch in app.changes.get_all())
+        finally:
+            release_fetch.set()
+        finished.result(timeout=3)
+
+    assert app.changes.save_changes()
+    assert json.loads(app.changes.path.read_text()) == [
+        edited,
+        duplicate,
+        {**duplicate, "comments": ["base", "Gate started at https://ci.example/1"]},
+    ]
+
+
+@pytest.mark.usefixtures("live_runtime")
+@pytest.mark.parametrize("external_edit", [False, True], ids=["save", "external-poll"])
+def test_remapped_endpoint_clears_metadata_on_recovered_plugin_row(
+    app: App, monkeypatch: pytest.MonkeyPatch, external_edit: bool
+) -> None:
+    plugin = install_comment_catcher(app, initialize=True)
+    original = ref(add(app, 42, comments=["base"]))
+    add(app, 42, comments=["base"])
+    assert app.changes.save_changes()
+    app.gerrit_comm.query_response = {
+        "subject": "Original server's change",
+        "currentPatchSet": {"revision": "old-revision"},
+    }
+    app.query_active_changes()
+    fetching = Event()
+    release_fetch = Event()
+
+    def blocked_fetch(instance: GerritInstance, change_id: str) -> list[dict[str, object]]:
+        assert (instance.host, change_id) == ("gerrit.example.com", "42")
+        fetching.set()
+        assert release_fetch.wait(timeout=3)
+        return [{"message": "gate started https://ci.example/1"}]
+
+    monkeypatch.setattr(app.gerrit_comm, "query_change_comments", blocked_fetch)
+    duplicate = {"number": 42, "instance": "prod", "comments": ["base"]}
+    edited = {**duplicate, "comments": ["disk edit"]}
+    with ThreadPoolExecutor(max_workers=1) as background:
+        approval = ApprovalEntry("Verified", "+1", "CI")
+        finished = background.submit(plugin.on_new_approval, ChangeIdentifier(42, "prod"), approval)
+        try:
+            assert fetching.wait(timeout=3)
+            app.changes.path.write_text(json.dumps([edited, duplicate]))
+            assert app.reload_config()
+            assert original() is not None
+            assert all(ch is not original() for ch in app.changes.get_all())
+
+            path = app.config.path
+            path.write_text(path.read_text().replace("gerrit.example.com", "replacement.example.com"))
+            assert app.reload_config(force=True)
+            assert all(ch is not original() for ch in app.changes.get_all())
+        finally:
+            release_fetch.set()
+        finished.result(timeout=3)
+
+    disk_rows = [edited, duplicate]
+    if external_edit:
+        # A later poll can also create fresh occurrences of the same cached alias/number.
+        disk_rows.append({**duplicate, "comments": ["Later duplicate"]})
+        app.changes.path.write_text(json.dumps(disk_rows))
+        assert app.reload_config()
+    else:
+        assert app.changes.save_changes()
+
+    comments = ["base", "Gate started at https://ci.example/1"]
+    assert json.loads(app.changes.path.read_text()) == [*disk_rows, {**duplicate, "comments": comments}]
+    assert app.changes.get_all()[-1] is original()
+    with LiveBoard(app.changes.path) as owner:
+        app._live_board = owner
+        app.build()
+        owner.publish(app._pending_live_rows)
+        rows = lookup_rows(app.changes.path)
+
+    assert rows[-1]["comments"] == comments
+    for row in rows:
+        assert (row["ssh_endpoint"], row["subject"], row["current_revision"]) == (
+            ["replacement.example.com", "22"],
+            None,
+            None,
+        )
+
+
+@pytest.mark.parametrize("during", ["read", "lock"])
+def test_approval_clears_waiting_even_when_disk_matches_the_pending_toggle(
+    app: App, monkeypatch: pytest.MonkeyPatch, background_approval: None, during: str
+) -> None:
+    change = add(app, 1)
+    assert app.changes.save_changes()
+    app.toggle_waiting(idx(1))
+    app.changes.path.write_text(json.dumps([{"number": 1, "instance": "prod", "waiting": True}]))
+    read_changes = changes_module._read_changes
+    lock_file = changes_module.lock_file
+
+    def read_during_approval(path: Path) -> tuple[list[TrackedChange], tuple[int, int, int]]:
+        entries = read_changes(path)
+        app.query_active_changes()
+        return entries
+
+    @contextmanager
+    def lock_during_approval(path: Path) -> Iterator[Path]:
+        with lock_file(path) as target:
+            app.query_active_changes()
+            yield target
+
+    if during == "read":
+        monkeypatch.setattr(changes_module, "_read_changes", read_during_approval)
+    else:
+        monkeypatch.setattr(changes_module, "lock_file", lock_during_approval)
+
+    assert app.reload_config()
+    assert not change.waiting
+    assert change.comments == ["Gate started at https://ci.example/1"]
+    assert json.loads(app.changes.path.read_text()) == [
+        {"number": 1, "instance": "prod", "comments": ["Gate started at https://ci.example/1"]}
+    ]
+
+
+def test_quit_preserves_external_restore_before_next_poll(config: AppConfig) -> None:
+    config.changes_path.write_text(
+        json.dumps([{"number": 1, "instance": "prod", "deleted": True, "comments": ["saved note"]}])
+    )
+    app = App(config)
+    restored = [{"number": 1, "instance": "prod", "deleted": False, "comments": ["saved note", "restore note"]}]
+    config.changes_path.write_text(json.dumps(restored))
+
+    app.quit()
+    app.changes.save_changes()
+
+    assert [(ch.number, ch.deleted, ch.comments) for ch in app.changes.get_all()] == [
+        (1, False, ["saved note", "restore note"])
+    ]
+    assert json.loads(config.changes_path.read_text()) == [
+        {"number": 1, "instance": "prod", "comments": ["saved note", "restore note"]}
+    ]
+
+
+def test_reload_config_merges_local_edit_with_external_add_and_reports_reload(app, config):
+    ch = add(app, 1)
+    assert app.changes.save_changes() is True
+    ch.waiting = True
+
+    config.changes_path.write_text(
+        json.dumps([{"number": 1, "instance": "prod"}, {"number": 2, "instance": "prod"}], indent=2) + "\n"
+    )
+    future = os.stat(config.changes_path).st_mtime + 10
+    os.utime(config.changes_path, (future, future))
+
+    assert app.reload_config() is True
+    assert [(c.number, c.waiting) for c in app.changes.get_all()] == [(1, True), (2, False)]
+    assert json.loads(config.changes_path.read_text()) == [
+        {"number": 1, "instance": "prod", "waiting": True},
+        {"number": 2, "instance": "prod"},
+    ]
+
+
+def test_reload_config_saves_local_edit_without_reloading_when_disk_unchanged(app, config):
+    ch = add(app, 1)
+    assert app.changes.save_changes() is True
+    ch.waiting = True
+
+    assert app.reload_config() is False
+    assert json.loads(config.changes_path.read_text()) == [{"number": 1, "instance": "prod", "waiting": True}]
+
+
+def test_reload_config_reports_error_instead_of_crashing_on_corrupt_changes_file(app, config):
+    ch = add(app, 1)
+    assert app.changes.save_changes() is True
+    ch.waiting = True
+
+    config.changes_path.write_text("{corrupt")
+    future = os.stat(config.changes_path).st_mtime + 10
+    os.utime(config.changes_path, (future, future))
+
+    assert app.reload_config() is False
+    assert "Config error:" in app.status_msg
+    assert ch.waiting is True
+    assert app.changes.has_any_modified_changes() is True
+
+
+def test_pending_editor_flushes_local_changes_before_editing_changes_file(app, config, monkeypatch):
+    ch = add(app, 1)
+    assert app.changes.save_changes() is True
+    ch.waiting = True
+    app.pending_editor = "changes"
+
+    seen_before_edit = []
+
+    def fake_editor(target):
+        assert target == "changes"
+        seen_before_edit.extend(json.loads(config.changes_path.read_text()))
+        config.changes_path.write_text(
+            json.dumps([*seen_before_edit, {"number": 2, "instance": "prod"}], indent=2) + "\n"
+        )
+
+    monkeypatch.setattr(app, "_run_editor", fake_editor)
+    live = MagicMock()
+
+    app._check_pending_editor(live)
+
+    assert seen_before_edit == [{"number": 1, "instance": "prod", "waiting": True}]
+    assert [(c.number, c.waiting) for c in app.changes.get_all()] == [(1, True), (2, False)]
+
+
+def test_run_shutdown_shuts_down_plugins_when_final_save_fails(app, config, monkeypatch):
+    ch = add(app, 1)
+    assert app.changes.save_changes() is True
+    ch.waiting = True
+    config.changes_path.write_text("{corrupt")
+    future = os.stat(config.changes_path).st_mtime + 10
+    os.utime(config.changes_path, (future, future))
+
+    app.running = False
+    shutdown_spy = MagicMock()
+    monkeypatch.setattr(app.plugin_manager, "shutdown", shutdown_spy)
+    monkeypatch.setattr("gcd.tui.app.Thread", MagicMock())
+    monkeypatch.setattr("gcd.tui.app.Live", MagicMock())
+
+    app.run()
+
+    shutdown_spy.assert_called_once()
+
+
+@pytest.mark.parametrize("followup_fails", [False, True], ids=["saved", "write-error"])
+def test_run_shutdown_saves_edits_from_first_write_with_a_cutoff(
+    app: App, monkeypatch: pytest.MonkeyPatch, followup_fails: bool
+) -> None:
+    change = add(app, 1, waiting=True)
+    late_change = add(app, 2, waiting=True)
+    assert app.changes.save_changes()
+    change.comments = ["local note"]
+    app.running = False
+    monkeypatch.setattr("gcd.tui.app.Thread", MagicMock())
+    monkeypatch.setattr("gcd.tui.app.Live", MagicMock())
+    write_json = changes_module.write_json
+    writes = 0
+
+    def write_during_shutdown(path: Path, data: list[dict] | dict) -> None:
+        nonlocal writes
+        writes += 1
+        if writes == 1:
+            with app.changes.state_lock:
+                change.waiting = False
+                change.comments.append("background note")
+        else:
+            _store_result(
+                late_change,
+                {"currentPatchSet": {"approvals": [{"type": "Verified", "value": "+1", "by": {"name": "CI"}}]}},
+                app.cache,
+                app.plugin_manager,
+                source=app.config.default_instance,
+            )
+            if followup_fails:
+                raise OSError("follow-up write failed")
+        write_json(path, data)
+
+    monkeypatch.setattr(changes_module, "write_json", write_during_shutdown)
+    app.run()
+
+    assert writes == 2
+    assert late_change.waiting
+    if followup_fails:
+        assert "follow-up write failed" in app.exit_msg
+        assert app.changes.has_any_modified_changes()
+    else:
+        assert not app.exit_msg
+        assert not app.changes.has_any_modified_changes()
+        assert json.loads(app.changes.path.read_text()) == [
+            {"number": 1, "instance": "prod", "comments": ["local note", "background note"]},
+            {"number": 2, "instance": "prod", "waiting": True},
+        ]

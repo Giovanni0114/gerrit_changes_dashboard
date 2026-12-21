@@ -114,12 +114,13 @@ def render_table(console: Console, instance_name: str, changes: list[dict]) -> N
         number = str(change.get("number", "?"))
         url = change.get("url")
         number_cell = Text(number, style=f"link {url}") if url else Text(number)
-        table.add_row(
+        cells = [
             number_cell,
             _truncate_project(change.get("project", "")),
             Text(change.get("subject", "")),
             _owner_name(change),
-        )
+        ]
+        table.add_row(*cells)
 
     console.print(table)
 

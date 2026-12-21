@@ -8,8 +8,10 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from gcd.ci_display import CI_COLUMN_WIDTH, render_ci_counts
+from gcd.core.ci_jobs import CiJobCounts
 from gcd.core.config import AppConfig
-from gcd.core.models import ApprovalEntry, TrackedChange
+from gcd.core.models import ApprovalEntry, ChangeIdentifier, TrackedChange
 
 
 def get_approvals_list(ch: TrackedChange) -> list[ApprovalEntry]:
@@ -133,6 +135,9 @@ def build_table(
     header_text: str | None = None,
     index_start_at: int = 1,
     cursor_row: int | None = None,
+    *,
+    selected_changes: frozenset[ChangeIdentifier] = frozenset(),
+    ci_counts: dict[ChangeIdentifier, CiJobCounts] | None = None,
 ) -> Table:
     table = Table(
         expand=True,
@@ -151,6 +156,8 @@ def build_table(
     table.add_column("Subject", max_width=50, no_wrap=True, width=50)
     table.add_column("Comments", no_wrap=False, ratio=40)
     table.add_column("Approvals", no_wrap=False, ratio=35)
+    if ci_counts is not None:
+        table.add_column("CI", justify="right", no_wrap=True, width=CI_COLUMN_WIDTH)
 
     selected = selected_rows or frozenset()
     for idx, ch in enumerate(changes, index_start_at):
@@ -221,7 +228,7 @@ def build_table(
         elif ch.waiting:
             styles["row"] = "on #2a2a2a"
 
-        if idx in selected:
+        if idx in selected or (selected_changes and ch.id in selected_changes):
             styles["idx"] = "bold not dim"
             styles["subject"] += " underline"
             styles["project"] += " underline"
@@ -241,11 +248,11 @@ def build_table(
             ]
         )
 
-        table.add_row(
-            *elements,
-            approvals_text,
-            style=styles["row"],
-        )
+        elements.append(approvals_text)
+        if ci_counts is not None:
+            counts = ci_counts.get(ch.id)
+            elements.append(render_ci_counts(counts.passed, counts.running, counts.failed) if counts else Text())
+        table.add_row(*elements, style=styles["row"])
 
     return table
 
