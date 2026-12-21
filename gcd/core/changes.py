@@ -281,6 +281,10 @@ class Changes:
     def get_all(self) -> list[TrackedChange]:
         return self._changes
 
+    def retained_changes(self) -> tuple[TrackedChange, ...]:
+        """Snapshot tracked and recoverable detached rows. Caller holds state_lock."""
+        return (*self._changes, *(ch for ch, _ in self._pending_unmatched()))
+
     def get_running(self):
         """non-submitted && non-abandoned && non-wip && non-deleted && non-disabled"""
         return [ch for ch in self._changes if ch.is_running()]

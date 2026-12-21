@@ -118,6 +118,7 @@ class App:
         self.config = config
         self.changes = Changes(live_board.changes_path if live_board is not None else config.changes_path)
         self.cache = SshCache(self.config.cache_path)
+        self._remapped_instances: set[str] = set()
         self.gerrit_comm = GerritCommunication(on_request_start=self._on_ssh_request_start)
         self.plugin_manager = PluginManager(self)
 
@@ -161,16 +162,17 @@ class App:
         """Hydrate tracked changes from the cache, which may serve other boards."""
         existing = {id(ch): ch for ch in previous}
         if remapped:
-            # Rows detached by this changes-file reload can still have local edits to save.
-            affected = existing | {id(ch): ch for ch in self.changes.get_all()}
+            self._remapped_instances.update(remapped)
+            # A detached row can still return to the board carrying a plugin's edit.
+            affected = existing | {id(ch): ch for ch in self.changes.retained_changes()}
             for ch in affected.values():
                 if ch.instance in remapped:
                     apply_gerrit_change(ch, {})
                     ch.error = None
 
-        # Alias-keyed entries cannot identify the endpoint that produced them.
+        # A later poll can introduce new rows, but the shared cache still has no endpoint provenance.
         for ch in self.changes.get_all():
-            if id(ch) not in existing and ch.instance not in remapped:
+            if id(ch) not in existing and ch.instance not in self._remapped_instances:
                 self.cache.hydrate(ch)
 
     def _resolve_index(self, rows: Index) -> list[TrackedChange]:
@@ -999,7 +1001,8 @@ class App:
         """Check both files for changes and reload if needed. Returns True if either was reloaded."""
         try:
             self.cache.save_file()
-            previous_changes = tuple(self.changes.get_all())
+            with self._refresh_lock:
+                previous_changes = self.changes.retained_changes()
             changes_changed = self.changes.refresh_changes()
         except Exception as exc:
             self.status_msg = f"[red]Config error: {exc}[/red]"

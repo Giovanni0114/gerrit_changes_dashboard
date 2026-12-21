@@ -1,7 +1,7 @@
 """TC-101..116 — core behaviour driven through App / AppContext.
 
-SSH is the ``fake_gerrit`` spy; assertions are on Changes/TrackedChange state
-and on which gerrit_comm methods were invoked. Rendering is never touched.
+SSH is the ``fake_gerrit`` spy; assertions are on tracked state, live rows,
+and which gerrit_comm methods were invoked.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from helpers import add, idx
 
 from gcd.core import changes as changes_module
 from gcd.core.config import AppConfig, Layout
+from gcd.core.live_board import LiveBoard, lookup_rows
 from gcd.core.models import ApprovalEntry, ChangeIdentifier, GerritInstance, TrackedChange
 from gcd.plugins.neo_comment_errors import CommentCatcher
 from gcd.tui.app import App, _store_result
@@ -646,6 +647,77 @@ def test_comment_catcher_note_survives_poll_after_the_plugin_releases_unmatched_
         duplicate,
         {**duplicate, "comments": ["base", "Gate started at https://ci.example/1"]},
     ]
+
+
+@pytest.mark.usefixtures("live_runtime")
+@pytest.mark.parametrize("external_edit", [False, True], ids=["save", "external-poll"])
+def test_remapped_endpoint_clears_metadata_on_recovered_plugin_row(
+    app: App, monkeypatch: pytest.MonkeyPatch, external_edit: bool
+) -> None:
+    plugin = install_comment_catcher(app, initialize=True)
+    original = ref(add(app, 42, comments=["base"]))
+    add(app, 42, comments=["base"])
+    assert app.changes.save_changes()
+    app.gerrit_comm.query_response = {
+        "subject": "Original server's change",
+        "currentPatchSet": {"revision": "old-revision"},
+    }
+    app.query_active_changes()
+    fetching = Event()
+    release_fetch = Event()
+
+    def blocked_fetch(instance: GerritInstance, change_id: str) -> list[dict[str, object]]:
+        assert (instance.host, change_id) == ("gerrit.example.com", "42")
+        fetching.set()
+        assert release_fetch.wait(timeout=3)
+        return [{"message": "gate started https://ci.example/1"}]
+
+    monkeypatch.setattr(app.gerrit_comm, "query_change_comments", blocked_fetch)
+    duplicate = {"number": 42, "instance": "prod", "comments": ["base"]}
+    edited = {**duplicate, "comments": ["disk edit"]}
+    with ThreadPoolExecutor(max_workers=1) as background:
+        approval = ApprovalEntry("Verified", "+1", "CI")
+        finished = background.submit(plugin.on_new_approval, ChangeIdentifier(42, "prod"), approval)
+        try:
+            assert fetching.wait(timeout=3)
+            app.changes.path.write_text(json.dumps([edited, duplicate]))
+            assert app.reload_config()
+            assert original() is not None
+            assert all(ch is not original() for ch in app.changes.get_all())
+
+            path = app.config.path
+            path.write_text(path.read_text().replace("gerrit.example.com", "replacement.example.com"))
+            assert app.reload_config(force=True)
+            assert all(ch is not original() for ch in app.changes.get_all())
+        finally:
+            release_fetch.set()
+        finished.result(timeout=3)
+
+    disk_rows = [edited, duplicate]
+    if external_edit:
+        # A later poll can also create fresh occurrences of the same cached alias/number.
+        disk_rows.append({**duplicate, "comments": ["Later duplicate"]})
+        app.changes.path.write_text(json.dumps(disk_rows))
+        assert app.reload_config()
+    else:
+        assert app.changes.save_changes()
+
+    comments = ["base", "Gate started at https://ci.example/1"]
+    assert json.loads(app.changes.path.read_text()) == [*disk_rows, {**duplicate, "comments": comments}]
+    assert app.changes.get_all()[-1] is original()
+    with LiveBoard(app.changes.path) as owner:
+        app._live_board = owner
+        app.build()
+        owner.publish(app._pending_live_rows)
+        rows = lookup_rows(app.changes.path)
+
+    assert rows[-1]["comments"] == comments
+    for row in rows:
+        assert (row["ssh_endpoint"], row["subject"], row["current_revision"]) == (
+            ["replacement.example.com", "22"],
+            None,
+            None,
+        )
 
 
 @pytest.mark.parametrize("during", ["read", "lock"])
