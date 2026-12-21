@@ -6,6 +6,8 @@ and on which gerrit_comm methods were invoked. Rendering is never touched.
 
 from __future__ import annotations
 
+import json
+import os
 from unittest.mock import MagicMock
 
 import pytest
@@ -494,3 +496,92 @@ def test_last_comment_returns_last_or_none(app):
 
     assert app.last_comment(idx(1)) == "two"
     assert app.last_comment(idx(2)) is None
+
+
+# --- concurrent persistence & reload ---
+
+
+def test_reload_config_merges_local_edit_with_external_add_and_reports_reload(app, config):
+    ch = add(app, 1)
+    assert app.changes.save_changes() is True
+    ch.waiting = True
+
+    config.changes_path.write_text(
+        json.dumps([{"number": 1, "instance": "prod"}, {"number": 2, "instance": "prod"}], indent=2) + "\n"
+    )
+    future = os.stat(config.changes_path).st_mtime + 10
+    os.utime(config.changes_path, (future, future))
+
+    assert app.reload_config() is True
+    assert [(c.number, c.waiting) for c in app.changes.get_all()] == [(1, True), (2, False)]
+    assert json.loads(config.changes_path.read_text()) == [
+        {"number": 1, "instance": "prod", "waiting": True},
+        {"number": 2, "instance": "prod"},
+    ]
+
+
+def test_reload_config_saves_local_edit_without_reloading_when_disk_unchanged(app, config):
+    ch = add(app, 1)
+    assert app.changes.save_changes() is True
+    ch.waiting = True
+
+    assert app.reload_config() is False
+    assert json.loads(config.changes_path.read_text()) == [{"number": 1, "instance": "prod", "waiting": True}]
+
+
+def test_reload_config_reports_error_instead_of_crashing_on_corrupt_changes_file(app, config):
+    ch = add(app, 1)
+    assert app.changes.save_changes() is True
+    ch.waiting = True
+
+    config.changes_path.write_text("{corrupt")
+    future = os.stat(config.changes_path).st_mtime + 10
+    os.utime(config.changes_path, (future, future))
+
+    assert app.reload_config() is False
+    assert "Config error:" in app.status_msg
+    assert ch.waiting is True
+    assert app.changes.has_any_modified_changes() is True
+
+
+def test_pending_editor_flushes_local_changes_before_editing_changes_file(app, config, monkeypatch):
+    ch = add(app, 1)
+    assert app.changes.save_changes() is True
+    ch.waiting = True
+    app.pending_editor = "changes"
+
+    seen_before_edit = []
+
+    def fake_editor(target):
+        assert target == "changes"
+        seen_before_edit.extend(json.loads(config.changes_path.read_text()))
+        config.changes_path.write_text(
+            json.dumps([*seen_before_edit, {"number": 2, "instance": "prod"}], indent=2) + "\n"
+        )
+
+    monkeypatch.setattr(app, "_run_editor", fake_editor)
+    live = MagicMock()
+
+    app._check_pending_editor(live)
+
+    assert seen_before_edit == [{"number": 1, "instance": "prod", "waiting": True}]
+    assert [(c.number, c.waiting) for c in app.changes.get_all()] == [(1, True), (2, False)]
+
+
+def test_run_shutdown_shuts_down_plugins_when_final_save_fails(app, config, monkeypatch):
+    ch = add(app, 1)
+    assert app.changes.save_changes() is True
+    ch.waiting = True
+    config.changes_path.write_text("{corrupt")
+    future = os.stat(config.changes_path).st_mtime + 10
+    os.utime(config.changes_path, (future, future))
+
+    app.running = False
+    shutdown_spy = MagicMock()
+    monkeypatch.setattr(app.plugin_manager, "shutdown", shutdown_spy)
+    monkeypatch.setattr("gcd.tui.app.Thread", MagicMock())
+    monkeypatch.setattr("gcd.tui.app.Live", MagicMock())
+
+    app.run()
+
+    shutdown_spy.assert_called_once()

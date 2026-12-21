@@ -968,10 +968,17 @@ class App:
 
     def reload_config(self, force: bool = False) -> bool:
         """Check both files for changes and reload if needed. Returns True if either was reloaded."""
-        self.cache.save_file()
-        self.changes.save_changes()
+        try:
+            self.cache.save_file()
+            changes_changed = self.changes.is_file_changed()
+            self.changes.save_changes()
+            changes_changed = changes_changed or self.changes.had_external_merge
+        except Exception as exc:
+            self.status_msg = f"[red]Config error: {exc}[/red]"
+            _log.error("config reload failed: %s", exc)
+            return False
 
-        if not force and not self.config.is_file_changed() and not self.changes.is_file_changed():
+        if not force and not self.config.is_file_changed() and not changes_changed:
             return False
         try:
             self.config.load_config()
@@ -1046,7 +1053,11 @@ class App:
             pass
         finally:
             self._live = None
-            self.changes.save_changes()
+            try:
+                self.changes.save_changes()
+            except Exception as exc:
+                self.exit_msg = f"Failed to save changes: {exc}."
+                _log.error("final save failed: %s", exc)
             self.plugin_manager.shutdown()
             _console.print(f"\n[dim]Stopped. {self.exit_msg} {self.changes.count()} change(s) saved. Bye![/dim]")
 
@@ -1067,6 +1078,15 @@ class App:
         if self.pending_editor:
             target = self.pending_editor
             self.pending_editor = None
+
+            if target == "changes":
+                try:
+                    self.changes.save_changes()
+                except Exception as exc:
+                    self.status_msg = f"[red]Could not save changes before editing: {exc}[/red]"
+                    _log.error("save before editor failed: %s", exc)
+                    self.needs_visual_update = True
+                    return
 
             if self._live_board is not None:
                 self._live_board.publish(None)
