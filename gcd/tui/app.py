@@ -1005,7 +1005,7 @@ class App:
                 previous_changes = self.changes.retained_changes()
             changes_changed = self.changes.refresh_changes()
         except Exception as exc:
-            self.status_msg = f"[red]Config error: {exc}[/red]"
+            self.status_msg = f"[red]Config error: {escape(str(exc))}[/red]"
             _log.error("config reload failed: %s", exc)
             return False
 
