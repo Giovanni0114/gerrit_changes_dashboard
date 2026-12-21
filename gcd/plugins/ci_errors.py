@@ -115,9 +115,12 @@ class CiErrorsPlugin(BasePlugin):
         self.log.info(f"_check_ci_errors: {msg}")
         self.log.info(f"_check_ci_errors: errors: {len(statuses.comments)}")
 
-        ch.comments.append(msg)
-        ch.comments.extend(statuses.comments)
-        ch.modified = True
+        with self.ctx.changes.background_update(ch) as accepted:
+            if not accepted:
+                return
+            ch.comments.append(msg)
+            ch.comments.extend(statuses.comments)
+            ch.modified = True
 
     def on_exit(self) -> None:
         self.log.info("on_exit")

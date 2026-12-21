@@ -3,13 +3,12 @@ import shlex
 import subprocess
 import time
 import webbrowser
-from _thread import LockType
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 from queue import Empty, Queue
-from threading import Event, Lock, Thread, current_thread, main_thread
+from threading import Event, Thread, current_thread, main_thread
 from typing import Literal
 
 from rich.console import Console, Group
@@ -69,13 +68,13 @@ def _store_result(
     data: dict,
     cache: SshCache,
     plugin_manager: PluginManager,
-    *,
-    refresh_lock: LockType | None = None,
 ) -> None:
     if ch is None:
         return
 
-    with refresh_lock if refresh_lock is not None else nullcontext():
+    with plugin_manager.ctx.changes.background_update(ch) as accepted:
+        if not accepted:
+            return
         if "error" in data:
             ch.error = data["error"]
             return
@@ -124,7 +123,7 @@ class App:
         self.refresh_done = Event()
         self.refresh_done.set()
         self.refresh_pending: bool = False
-        self._refresh_lock = Lock()
+        self._refresh_lock = self.changes.state_lock
         self._ci_counts: dict[tuple[GerritInstance, int, int], CiJobCounts] = {}
         self.seconds_since_refresh: float = 0.0
         self.seconds_since_config_poll: float = 0.0
@@ -150,10 +149,12 @@ class App:
 
         _log.info(f"app plugins: {self.plugin_manager.plugins_per_instance}")
 
-    def _sync_cache_with_changes(self) -> None:
+    def _sync_cache_with_changes(self, previous: tuple[TrackedChange, ...] = ()) -> None:
         """Hydrate tracked changes from the cache, which may serve other boards."""
+        existing = {id(ch) for ch in previous}
         for ch in self.changes.get_all():
-            self.cache.hydrate(ch)
+            if id(ch) not in existing:
+                self.cache.hydrate(ch)
 
     def _resolve_index(self, rows: Index) -> list[TrackedChange]:
         changes = self.changes.get_running() if rows.wildcard else rows.resolve(self.changes)
@@ -187,7 +188,7 @@ class App:
 
         with ThreadPoolExecutor(max_workers=len(changes) or 1) as pool:
             for ch, data in pool.map(self._query, changes):
-                _store_result(ch, data, self.cache, self.plugin_manager, refresh_lock=self._refresh_lock)
+                _store_result(ch, data, self.cache, self.plugin_manager)
 
     def query_active_changes(self) -> None:
         self._do_query(self.changes.get_running())
@@ -663,19 +664,23 @@ class App:
             self.toggle_all_waiting()
 
         for ch in rows.resolve(self.changes):
-            ch.waiting = not ch.waiting
-            self.plugin_manager.emit("status_changed", ch.instance, ch.id, ("waiting", ch.waiting))
+            with self._refresh_lock:
+                waiting = not ch.waiting
+                ch.waiting = waiting
+            self.plugin_manager.emit("status_changed", ch.instance, ch.id, ("waiting", waiting))
 
     def toggle_all_waiting(self) -> None:
         if not (candidates := self.changes.get_active()):
             self.status_msg = "[dim]No active changes to toggle[/dim]"
             return
 
-        target = not all(ch.waiting for ch in candidates)
+        with self._refresh_lock:
+            target = not all(ch.waiting for ch in candidates)
         for ch in candidates:
-            if ch.waiting == target:
-                continue
-            ch.waiting = target
+            with self._refresh_lock:
+                if ch.waiting == target:
+                    continue
+                ch.waiting = target
             self.plugin_manager.emit("status_changed", ch.instance, ch.id, ("waiting", target))
 
     def toggle_deleted(self, rows: Index) -> None:
@@ -753,10 +758,10 @@ class App:
     def purge_deleted(self) -> None:
         count_before = self.changes.count()
         self.changes.remove_all_deleted()
-        deleted_hashes = count_before - self.changes.count()
+        removed = count_before - self.changes.count()
 
-        if deleted_hashes > 0:
-            self.status_msg = f"[red]{deleted_hashes} change(s) permanently removed[/red]"
+        if removed > 0:
+            self.status_msg = f"[red]Purge requested for {removed} change(s)[/red]"
         else:
             self.status_msg = "[dim]Nothing to purge[/dim]"
 
@@ -833,7 +838,8 @@ class App:
             self.plugin_manager.emit("new_comment", ch.instance, ch.id, text)
 
     def _add_comment(self, ch: TrackedChange, text: str) -> None:
-        ch.comments = [*ch.comments, text]
+        with self._refresh_lock:
+            ch.comments = [*ch.comments, text]
 
     def replace_all_comments(self, rows: Index, text: str) -> None:
         for ch in self._resolve_index_for_all(rows):
@@ -842,7 +848,8 @@ class App:
             self.plugin_manager.emit("new_comment", ch.instance, ch.id, text)
 
     def _replace_all_comments(self, ch: TrackedChange, text: str) -> None:
-        ch.comments = [text]
+        with self._refresh_lock:
+            ch.comments = [text]
 
     def edit_last_comment(self, rows: Index, text: str) -> None:
         for ch in self._resolve_index_for_all(rows):
@@ -851,32 +858,35 @@ class App:
             self.plugin_manager.emit("new_comment", ch.instance, ch.id, text)
 
     def _edit_last_comment(self, ch: TrackedChange, text: str) -> None:
-        if ch.comments:
-            new = list(ch.comments)
-            new[-1] = text
-            ch.comments = new
+        with self._refresh_lock:
+            if ch.comments:
+                new = list(ch.comments)
+                new[-1] = text
+                ch.comments = new
 
     def delete_comment(self, rows: Index, comment_idx: Index) -> None:
         for ch in self._resolve_index_for_all(rows):
             self._delete_comment(ch, comment_idx)
 
     def _delete_comment(self, ch: TrackedChange, comment_idx: Index) -> None:
-        if comment_idx.wildcard:
-            ch.comments = [com for com in ch.comments if com.startswith("#")]
-            return
+        with self._refresh_lock:
+            if comment_idx.wildcard:
+                ch.comments = [com for com in ch.comments if com.startswith("#")]
+                return
 
-        new = list(ch.comments)
-        for idx in sorted([i - 1 for i in comment_idx.values], reverse=True):
-            if 0 <= idx < len(new):
-                new.pop(idx)
-        ch.comments = new
+            new = list(ch.comments)
+            for idx in sorted([i - 1 for i in comment_idx.values], reverse=True):
+                if 0 <= idx < len(new):
+                    new.pop(idx)
+            ch.comments = new
 
     def delete_comment_all_tags(self, rows: Index) -> None:
         for ch in self._resolve_index_for_all(rows):
             self._delete_comment_all_tags(ch)
 
     def _delete_comment_all_tags(self, ch: TrackedChange) -> None:
-        ch.comments = [com for com in ch.comments if not com.startswith("#")]
+        with self._refresh_lock:
+            ch.comments = [com for com in ch.comments if not com.startswith("#")]
 
     def last_comment(self, row: Index) -> str | None:
         """Return the last comment of the single change addressed by ``row``, or None."""
@@ -972,9 +982,8 @@ class App:
         """Check both files for changes and reload if needed. Returns True if either was reloaded."""
         try:
             self.cache.save_file()
-            changes_changed = self.changes.is_file_changed()
-            self.changes.save_changes()
-            changes_changed = changes_changed or self.changes.had_external_merge
+            previous_changes = tuple(self.changes.get_all())
+            changes_changed = self.changes.refresh_changes()
         except Exception as exc:
             self.status_msg = f"[red]Config error: {exc}[/red]"
             _log.error("config reload failed: %s", exc)
@@ -984,8 +993,8 @@ class App:
             return False
         try:
             self.config.load_config()
-            self.changes.load_changes()
-            self._sync_cache_with_changes()
+            with self._refresh_lock:
+                self._sync_cache_with_changes(previous_changes)
 
             self.status_msg = "[green]Config reloaded[/green]"
             _log.info(
@@ -1056,7 +1065,7 @@ class App:
         finally:
             self._live = None
             try:
-                self.changes.save_changes()
+                self.changes.save_changes_on_exit()
             except Exception as exc:
                 self.exit_msg = f"Failed to save changes: {exc}."
                 _log.error("final save failed: %s", exc)

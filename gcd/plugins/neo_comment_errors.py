@@ -83,8 +83,11 @@ class CommentCatcher(BasePlugin):
         link = msg.split(marker)[-1].strip()
         self.log.info(f"{label} started at {link}")
 
-        ch.comments.append(f"{label} started at {link}")
-        ch.modified = True
+        with self.ctx.changes.background_update(ch) as accepted:
+            if not accepted:
+                return False
+            ch.comments.append(f"{label} started at {link}")
+            ch.modified = True
         return True
 
     def _record_gate_finish(self, ch: TrackedChange, msg: str) -> bool:
@@ -103,10 +106,13 @@ class CommentCatcher(BasePlugin):
         summary = f"{len(jobs)} found, {len(succeeded)} succeeded, {len(failed)} failed"
         self.log.info(f"Gate finished at {link}: {summary}")
 
-        ch.comments.append(f"Gate finished at {link}: {summary}")
-        if failed:
-            ch.comments.extend(failed)
-        ch.modified = True
+        with self.ctx.changes.background_update(ch) as accepted:
+            if not accepted:
+                return False
+            ch.comments.append(f"Gate finished at {link}: {summary}")
+            if failed:
+                ch.comments.extend(failed)
+            ch.modified = True
         return True
 
     def on_new_approval(self, change_id: ChangeIdentifier, new_approval: ApprovalEntry) -> None:
