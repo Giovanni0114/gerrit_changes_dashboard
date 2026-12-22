@@ -170,13 +170,13 @@ def test_refresh_drops_late_results_after_ssh_endpoint_reload(
     emit = MagicMock(wraps=app.plugin_manager.emit)
     monkeypatch.setattr(app.plugin_manager, "emit", emit)
 
-    def blocked_query(instance: GerritInstance, change_id: str) -> dict:
-        assert (instance.host, change_id) == ("gerrit.example.com", "42")
+    def blocked_query(instance: GerritInstance, change_ids: list[str]) -> dict[str, dict]:
+        assert (instance.host, list(change_ids)) == ("gerrit.example.com", ["42"])
         querying.set()
         assert release.wait(timeout=3)
-        return old_result
+        return {"42": old_result}
 
-    monkeypatch.setattr(app.gerrit_comm, "query_change", blocked_query)
+    monkeypatch.setattr(app.gerrit_comm, "query_changes", blocked_query)
     with ThreadPoolExecutor(max_workers=1) as background:
         finished = background.submit(app._bg_refresh)
         try:
@@ -202,11 +202,11 @@ def test_refresh_drops_late_results_after_ssh_endpoint_reload(
     # A CLI reload can assign the visible index to the replacement endpoint's row.
     cli_gerrit = FakeGerrit()
 
-    def replacement_query(instance: GerritInstance, change_id: str) -> dict:
-        assert (instance.host, change_id) == ("replacement.example.com", "42")
-        return {"subject": "Replacement change", "currentPatchSet": {"revision": "replacement-revision"}}
+    def replacement_query(instance: GerritInstance, change_ids: list[str]) -> dict[str, dict]:
+        assert (instance.host, list(change_ids)) == ("replacement.example.com", ["42"])
+        return {"42": {"subject": "Replacement change", "currentPatchSet": {"revision": "replacement-revision"}}}
 
-    monkeypatch.setattr(cli_gerrit, "query_change", replacement_query)
+    monkeypatch.setattr(cli_gerrit, "query_changes", replacement_query)
     monkeypatch.setattr(board, "GerritCommunication", lambda: cli_gerrit)
     monkeypatch.setattr(sys, "argv", ["gcd", "--config", str(path), "board", "--reload", "--json"])
     with pytest.raises(SystemExit) as exc:
@@ -242,6 +242,7 @@ def test_endpoint_reload_clears_only_gerrit_metadata(app: app_module.App, owner:
         url="https://gerrit.example.com/42",
         current_revision="old-revision",
         current_patchset_number=5,
+        updated_at=1700000000,
         error="Old error",
         submitted=True,
         abandoned=True,
@@ -264,7 +265,16 @@ def test_endpoint_reload_clears_only_gerrit_metadata(app: app_module.App, owner:
     app._paint(_terminal_live())
     record = lookup_row(owner.changes_path, 1)
     assert record["ssh_endpoint"] == ["gerrit.example.com", "29418"]
-    for field in ("subject", "project", "owner", "url", "current_revision", "current_patchset_number", "error"):
+    for field in (
+        "subject",
+        "project",
+        "owner",
+        "url",
+        "current_revision",
+        "current_patchset_number",
+        "updated_at",
+        "error",
+    ):
         assert record.get(field) is None, field
     assert record["approvals"] == []
     assert not any(record[field] for field in ("submitted", "abandoned", "is_wip"))
@@ -281,21 +291,23 @@ def test_refresh_accepts_a_result_after_same_endpoint_reload(
     app.changes.append(ch)
     assert app.changes.save_changes()
 
-    def query_during_reload(instance: GerritInstance, change_id: str) -> dict:
-        assert (instance.host, change_id) == ("gerrit.example.com", "42")
+    def query_during_reload(instance: GerritInstance, change_ids: list[str]) -> dict[str, dict]:
+        assert (instance.host, list(change_ids)) == ("gerrit.example.com", ["42"])
         path = app.config.path
         path.write_text(path.read_text().replace("tester@example.com", "different@example.com"))
         assert app.reload_config(force=True)
         assert app.config.default_instance.email == "different@example.com"
         return {
-            "subject": "Fresh subject",
-            "currentPatchSet": {
-                "revision": "fresh-revision",
-                "approvals": [{"type": "Verified", "value": "+1", "by": {"name": "CI"}}],
-            },
+            "42": {
+                "subject": "Fresh subject",
+                "currentPatchSet": {
+                    "revision": "fresh-revision",
+                    "approvals": [{"type": "Verified", "value": "+1", "by": {"name": "CI"}}],
+                },
+            }
         }
 
-    monkeypatch.setattr(app.gerrit_comm, "query_change", query_during_reload)
+    monkeypatch.setattr(app.gerrit_comm, "query_changes", query_during_reload)
     app._bg_refresh()
 
     assert (ch.subject, ch.current_revision, ch.waiting) == ("Fresh subject", "fresh-revision", False)

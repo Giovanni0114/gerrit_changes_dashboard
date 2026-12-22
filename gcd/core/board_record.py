@@ -12,6 +12,7 @@ def board_record(ch: TrackedChange, error: str | None = None, *, ci_counts: CiJo
         "url": ch.url,
         "current_revision": ch.current_revision,
         "current_patchset_number": ch.current_patchset_number,
+        "updated_at": ch.updated_at,
         "submitted": ch.submitted,
         "abandoned": ch.abandoned,
         "is_wip": ch.is_wip,

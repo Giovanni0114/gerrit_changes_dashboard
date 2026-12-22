@@ -18,6 +18,7 @@ class CacheEntry:
     url: str | None = None
     current_revision: str | None = None
     current_patchset_number: int | None = None
+    updated_at: int | None = None
     submitted: bool = False
     abandoned: bool = False
     is_wip: bool = False
@@ -32,6 +33,7 @@ class CacheEntry:
             url=ch.url,
             current_revision=ch.current_revision,
             current_patchset_number=ch.current_patchset_number,
+            updated_at=ch.updated_at,
             submitted=ch.submitted,
             abandoned=ch.abandoned,
             is_wip=ch.is_wip,
@@ -46,6 +48,7 @@ class CacheEntry:
             "url": self.url,
             "current_revision": self.current_revision,
             "current_patchset_number": self.current_patchset_number,
+            "updated_at": self.updated_at,
             "submitted": self.submitted,
             "abandoned": self.abandoned,
             "is_wip": self.is_wip,
@@ -59,6 +62,10 @@ class CacheEntry:
             for a in data.get("approvals", [])
             if isinstance(a, dict)
         ]
+        raw_updated_at = data.get("updated_at")
+        if isinstance(raw_updated_at, bool):
+            raise ValueError("updated_at must not be a bool")
+        updated_at = int(raw_updated_at) if raw_updated_at is not None else None
         return cls(
             subject=data.get("subject"),
             project=data.get("project"),
@@ -68,6 +75,7 @@ class CacheEntry:
             current_patchset_number=(
                 int(data["current_patchset_number"]) if data.get("current_patchset_number") is not None else None
             ),
+            updated_at=updated_at,
             submitted=bool(data.get("submitted", False)),
             abandoned=bool(data.get("abandoned", False)),
             is_wip=bool(data.get("is_wip", False)),
@@ -173,6 +181,7 @@ class SshCache:
         ch.url = entry.url
         ch.current_revision = entry.current_revision
         ch.current_patchset_number = entry.current_patchset_number
+        ch.updated_at = entry.updated_at
         ch.submitted = entry.submitted
         ch.abandoned = entry.abandoned
         ch.is_wip = entry.is_wip

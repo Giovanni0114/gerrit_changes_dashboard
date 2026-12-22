@@ -72,6 +72,11 @@ class FakeGerrit:
         self._record("query_change", instance, change_id)
         return dict(self.query_response)
 
+    def query_changes(self, instance, change_ids):
+        ids = list(change_ids)
+        self._record("query_changes", instance, ids)
+        return {str(cid): dict(self.query_response) for cid in ids}
+
     def query_change_comments(self, instance, change_id):
         self._record("query_change_comments", instance, change_id)
         return list(self.comments_response)

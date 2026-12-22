@@ -3,6 +3,7 @@ import shlex
 import subprocess
 import time
 import webbrowser
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import replace
@@ -191,22 +192,42 @@ class App:
 
     # --- Query methods ---
 
-    def _query(self, ch: TrackedChange) -> tuple[TrackedChange, dict, GerritInstance | None]:
-        with self._refresh_lock:
-            instance = self.config.get_instance_by_name(ch.instance)
-        if instance is None:
-            _log.warning("query skipped: unknown instance %r for change %s", ch.instance, ch.number)
-            return ch, {"error": f'unknown instance "{ch.instance}"'}, None
-
-        return ch, self.gerrit_comm.query_change(instance, str(ch.number)), instance
+    def _query_group(
+        self, instance: GerritInstance, group: list[TrackedChange]
+    ) -> tuple[GerritInstance, list[TrackedChange], dict[str, dict]]:
+        results = self.gerrit_comm.query_changes(instance, [str(ch.number) for ch in group])
+        return instance, group, results
 
     def _do_query(self, changes: list[TrackedChange]) -> None:
         if not changes:
             return
 
-        with ThreadPoolExecutor(max_workers=len(changes) or 1) as pool:
-            for ch, data, source in pool.map(self._query, changes):
-                _store_result(ch, data, self.cache, self.plugin_manager, source=source)
+        grouped: dict[GerritInstance, list[TrackedChange]] = {}
+        unknown: list[TrackedChange] = []
+        with self._refresh_lock:
+            for ch in changes:
+                instance = self.config.get_instance_by_name(ch.instance)
+                if instance is None:
+                    unknown.append(ch)
+                else:
+                    grouped.setdefault(instance, []).append(ch)
+
+        for ch in unknown:
+            _log.warning("query skipped: unknown instance %r for change %s", ch.instance, ch.number)
+            _store_result(
+                ch, {"error": f'unknown instance "{ch.instance}"'}, self.cache, self.plugin_manager, source=None
+            )
+
+        if not grouped:
+            return
+
+        with ThreadPoolExecutor(max_workers=len(grouped) or 1) as pool:
+            futures = [pool.submit(self._query_group, instance, group) for instance, group in grouped.items()]
+            for future in futures:
+                instance, group, results = future.result()
+                for ch in group:
+                    data = results.get(str(ch.number), {"error": "Change not found"})
+                    _store_result(ch, data, self.cache, self.plugin_manager, source=instance)
 
     def query_active_changes(self) -> None:
         self._do_query(self.changes.get_running())
@@ -217,74 +238,100 @@ class App:
 
     # --- Review methods ---
 
-    def review_set_automerge(self, rows: Index) -> None:
-        for ch in self._resolve_index(rows):
-            self._review_set_automerge(ch)
-
-    def _review_set_automerge(self, ch: TrackedChange) -> None:
-        if ch.current_revision is None:
-            self.status_msg = f"[red]cannot set automerge for change {ch.number} - no current revision known[/red]"
+    def _run_review_batch(
+        self,
+        rows: Index,
+        *,
+        action_name: str,
+        summary_prefix: str,
+        call: Callable[[GerritInstance, str], dict],
+        guard: Callable[[TrackedChange], str | None] | None = None,
+        refresh: bool = True,
+    ) -> None:
+        """Apply one Gerrit review action to every matching change."""
+        changes = self._resolve_index(rows)
+        if not changes:
             return
 
-        if ch.submitted:
+        succeeded = 0
+        failures: list[str] = []
+
+        for ch in changes:
+            if ch.current_revision is None:
+                failures.append(f"#{ch.number}: no current revision known")
+                _log.warning("%s skipped change=%s: no current revision", action_name, ch.number)
+                continue
+
+            if guard is not None and (reason := guard(ch)) is not None:
+                failures.append(f"#{ch.number}: {reason}")
+                _log.warning("%s skipped change=%s: %s", action_name, ch.number, reason)
+                continue
+
+            instance = self.config.get_instance_by_name(ch.instance)
+            if instance is None:
+                failures.append(f"#{ch.number}: unknown instance '{ch.instance}'")
+                _log.warning("%s skipped change=%s: unknown instance=%s", action_name, ch.number, ch.instance)
+                continue
+
+            result = call(instance, ch.current_revision)
+            if "error" in result:
+                failures.append(f"#{ch.number}: {result['error']}")
+                _log.warning(
+                    "%s failed change=%s instance=%s error=%s",
+                    action_name,
+                    ch.number,
+                    ch.instance,
+                    result["error"],
+                )
+                continue
+
+            succeeded += 1
+            _log.info("%s succeeded change=%s instance=%s", action_name, ch.number, ch.instance)
+
+        if refresh and succeeded > 0:
+            self._start_refresh()
+
+        if failures:
+            color = "yellow" if succeeded else "red"
+            details = "; ".join(escape(item) for item in failures)
             self.status_msg = (
-                f"[yellow]cannot set automerge for change {ch.number} - change is already submitted[/yellow]"
+                f"[{color}]{summary_prefix} {succeeded} of {len(changes)} changes; failed: {details}[/{color}]"
             )
             return
 
-        if any(approval.label == "Automerge" for approval in ch.approvals):
-            self.status_msg = f"[yellow]Label Automerge already exists for change {ch.number}[/yellow]"
-            return
+        noun = "change" if succeeded == 1 else "changes"
+        self.status_msg = f"[green]{summary_prefix} {succeeded} {noun}[/green]"
 
-        instance = self.config.get_instance_by_name(ch.instance)
-        if instance is None:
-            self.status_msg = f"[red]cannot find instance '{ch.instance}' for change #{ch.number}[/red]"
-            return
+    def review_set_automerge(self, rows: Index) -> None:
+        def _automerge_guard(ch: TrackedChange) -> str | None:
+            if ch.submitted:
+                return "change is already submitted"
+            if any(approval.label == "Automerge" for approval in ch.approvals):
+                return "Label Automerge already exists"
+            return None
 
-        result = self.gerrit_comm.review_set_automerge(instance, ch.current_revision)
-
-        if "error" in result:
-            self.status_msg = f"[red]Automerge failed for change #{ch.number}: {result['error']}[/red]"
-            _log.warning("automerge failed change=%s instance=%s error=%s", ch.number, ch.instance, result["error"])
-        else:
-            self.status_msg = f"[green]Automerge +1 set for change #{ch.number}[/green]"
-            _log.info("automerge set change=%s instance=%s", ch.number, ch.instance)
-            self._start_refresh()
+        self._run_review_batch(
+            rows,
+            action_name="automerge",
+            summary_prefix="Automerge +1 set for",
+            call=self.gerrit_comm.review_set_automerge,
+            guard=_automerge_guard,
+            refresh=True,
+        )
 
     def review_code_review(self, rows: Index, score: int) -> None:
-        for ch in self._resolve_index(rows):
-            self._review_code_review(ch, score)
-
-    def _review_code_review(self, ch: TrackedChange, score: int) -> None:
         if score < -2 or score > 2:
             self.status_msg = f"[red]Score out of range: {score}[/red]"
             return
 
-        if ch.current_revision is None:
-            self.status_msg = f"[red]cannot set code-review for change {ch.number} - no current revision known[/red]"
-            return
-
-        instance = self.config.get_instance_by_name(ch.instance)
-        if instance is None:
-            self.status_msg = f"[red]cannot find instance '{ch.instance}' for change {ch.number}[/red]"
-            return
-
-        result = self.gerrit_comm.review_code_review(instance, ch.current_revision, score)
-
-        if "error" in result:
-            self.status_msg = f"[red]Code-Review failed for change #{ch.number}: {result['error']}[/red]"
-            _log.warning(
-                "code-review failed change=%s instance=%s score=%d error=%s",
-                ch.number,
-                ch.instance,
-                score,
-                result["error"],
-            )
-        else:
-            sign = "+" if score > 0 else ""
-            self.status_msg = f"[green]Code-Review {sign}{score} set for change #{ch.number}[/green]"
-            _log.info("code-review set change=%s instance=%s score=%d", ch.number, ch.instance, score)
-            self._start_refresh()
+        sign = "+" if score > 0 else ""
+        self._run_review_batch(
+            rows,
+            action_name=f"code-review {sign}{score}",
+            summary_prefix=f"Code-Review {sign}{score} set for",
+            call=lambda instance, rev: self.gerrit_comm.review_code_review(instance, rev, score),
+            refresh=True,
+        )
 
     def review_message(self, rows: Index, message: str) -> None:
         if not message.strip():
@@ -292,145 +339,49 @@ class App:
             _log.warning("review message skipped: empty message")
             return
 
-        changes = self._resolve_index(rows)
-        if not changes:
-            return
-
-        published = 0
-        failures: list[str] = []
-
-        for ch in changes:
-            if ch.current_revision is None:
-                failures.append(f"#{ch.number}: no current revision known")
-                _log.warning("review message skipped change=%s: no current revision", ch.number)
-                continue
-
-            instance = self.config.get_instance_by_name(ch.instance)
-            if instance is None:
-                failures.append(f"#{ch.number}: unknown instance '{ch.instance}'")
-                _log.warning("review message skipped change=%s: unknown instance=%s", ch.number, ch.instance)
-                continue
-
-            result = self.gerrit_comm.review_message(instance, ch.current_revision, message)
-            if "error" in result:
-                failures.append(f"#{ch.number}: {result['error']}")
-                _log.warning(
-                    "review message failed change=%s instance=%s error=%s",
-                    ch.number,
-                    ch.instance,
-                    result["error"],
-                )
-                continue
-
-            published += 1
-            _log.info("review message published change=%s instance=%s", ch.number, ch.instance)
-
-        if failures:
-            color = "yellow" if published else "red"
-            details = "; ".join(failures)
-            self.status_msg = (
-                f"[{color}]Message published to {published} of {len(changes)} changes; failed: {details}[/{color}]"
-            )
-            return
-
-        noun = "change" if published == 1 else "changes"
-        self.status_msg = f"[green]Message published to {published} {noun}[/green]"
+        self._run_review_batch(
+            rows,
+            action_name="review message",
+            summary_prefix="Message published to",
+            call=lambda instance, rev: self.gerrit_comm.review_message(instance, rev, message),
+            refresh=False,
+        )
 
     def review_abandon(self, rows: Index) -> None:
-        for ch in self._resolve_index(rows):
-            self._review_abandon(ch)
-
-    def _review_abandon(self, ch: TrackedChange) -> None:
-        if ch.current_revision is None:
-            self.status_msg = f"[red]cannot abandon change {ch.number} - no current revision known[/red]"
-            return
-
-        instance = self.config.get_instance_by_name(ch.instance)
-        if instance is None:
-            self.status_msg = f"[red]cannot find instance '{ch.instance}' for change {ch.number}[/red]"
-            return
-
-        result = self.gerrit_comm.review_abandon(instance, ch.current_revision)
-
-        if "error" in result:
-            self.status_msg = f"[red]Abandon failed for change {ch.number}: {result['error']}[/red]"
-            _log.warning("abandon failed change=%s instance=%s error=%s", ch.number, ch.instance, result["error"])
-        else:
-            self.status_msg = f"[green]Change {ch.number} abandoned[/green]"
-            _log.info("change abandoned change=%s instance=%s", ch.number, ch.instance)
-            self._start_refresh()
+        self._run_review_batch(
+            rows,
+            action_name="abandon",
+            summary_prefix="Abandoned",
+            call=self.gerrit_comm.review_abandon,
+            refresh=True,
+        )
 
     def review_restore(self, rows: Index) -> None:
-        for ch in self._resolve_index(rows):
-            self._review_restore(ch)
-
-    def _review_restore(self, ch: TrackedChange) -> None:
-        if ch.current_revision is None:
-            self.status_msg = f"[red]cannot restore change {ch.number} - no current revision known[/red]"
-            return
-
-        instance = self.config.get_instance_by_name(ch.instance)
-        if instance is None:
-            self.status_msg = f"[red]cannot find instance '{ch.instance}' for change {ch.number}[/red]"
-            return
-
-        result = self.gerrit_comm.review_restore(instance, ch.current_revision)
-
-        if "error" in result:
-            self.status_msg = f"[red]Restore failed for change {ch.number}: {result['error']}[/red]"
-            _log.warning("restore failed change=%s instance=%s error=%s", ch.number, ch.instance, result["error"])
-        else:
-            self.status_msg = f"[green]Change {ch.number} restored[/green]"
-            _log.info("change restored change=%s instance=%s", ch.number, ch.instance)
-            self._start_refresh()
+        self._run_review_batch(
+            rows,
+            action_name="restore",
+            summary_prefix="Restored",
+            call=self.gerrit_comm.review_restore,
+            refresh=True,
+        )
 
     def review_submit(self, rows: Index) -> None:
-        for ch in self._resolve_index(rows):
-            self._review_submit(ch)
-
-    def _review_submit(self, ch: TrackedChange) -> None:
-        if ch.current_revision is None:
-            self.status_msg = f"[red]cannot submit change {ch.number} - no current revision known[/red]"
-            return
-
-        instance = self.config.get_instance_by_name(ch.instance)
-        if instance is None:
-            self.status_msg = f"[red]cannot find instance '{ch.instance}' for change {ch.number}[/red]"
-            return
-
-        result = self.gerrit_comm.review_submit(instance, ch.current_revision)
-
-        if "error" in result:
-            self.status_msg = f"[red]Submit failed for change {ch.number}: {result['error']}[/red]"
-            _log.warning("submit failed change=%s instance=%s error=%s", ch.number, ch.instance, result["error"])
-        else:
-            self.status_msg = f"[green]Change {ch.number} submitted[/green]"
-            _log.info("change submitted change=%s instance=%s", ch.number, ch.instance)
-            self._start_refresh()
+        self._run_review_batch(
+            rows,
+            action_name="submit",
+            summary_prefix="Submitted",
+            call=self.gerrit_comm.review_submit,
+            refresh=True,
+        )
 
     def review_rebase(self, rows: Index) -> None:
-        for ch in self._resolve_index(rows):
-            self._review_rebase(ch)
-
-    def _review_rebase(self, ch: TrackedChange) -> None:
-        if ch.current_revision is None:
-            self.status_msg = f"[red]cannot rebase change {ch.number} - no current revision known[/red]"
-            return
-
-        instance = self.config.get_instance_by_name(ch.instance)
-        if instance is None:
-            self.status_msg = f"[red]cannot find instance '{ch.instance}' for change {ch.number}[/red]"
-            return
-
-        result = self.gerrit_comm.review_rebase(instance, ch.current_revision)
-
-        if "error" in result:
-            self.status_msg = f"[red]Rebase failed for change {ch.number}: {result['error']}[/red]"
-            _log.warning("rebase failed change=%s instance=%s error=%s", ch.number, ch.instance, result["error"])
-        else:
-            self.status_msg = f"[green]Rebase triggered for change {ch.number}[/green]"
-            _log.info("rebase triggered change=%s instance=%s", ch.number, ch.instance)
-            self._start_refresh()
+        self._run_review_batch(
+            rows,
+            action_name="rebase",
+            summary_prefix="Rebase triggered for",
+            call=self.gerrit_comm.review_rebase,
+            refresh=True,
+        )
 
     # --- gerrit fetch additional info ---
 
@@ -441,8 +392,6 @@ class App:
             return {"error": "Instance not found"}
 
         return self.gerrit_comm.query_change_comments(instance, str(ch.number))
-
-    # def _review_rebase(self, ch: TrackedChange) -> None:
 
     # --- Open WebUI ---
 
@@ -964,22 +913,28 @@ class App:
         with self._refresh_lock:
             self._ci_counts = counts
 
-    def _bg_refresh(self, *, refresh_gerrit: bool = True) -> None:
+    def _bg_refresh(self, *, refresh_gerrit: bool = True, include_disabled: bool = False) -> None:
         """Refresh Gerrit and CI in the background, then signal completion."""
         try:
             if refresh_gerrit:
                 self.query_active_changes()
+                if include_disabled:
+                    self.query_disabled_once()
             self._refresh_ci_counts()
         finally:
             self.refresh_done.set()
 
-    def _start_refresh(self, *, refresh_gerrit: bool = True) -> None:
+    def _start_refresh(self, *, refresh_gerrit: bool = True, include_disabled: bool = False) -> None:
         """Kick off a background refresh if one isn't running."""
         if self.refresh_done.is_set():
             self.refresh_done.clear()
             self.refresh_pending = True
             self.seconds_since_refresh = 0.0
-            Thread(target=self._bg_refresh, kwargs={"refresh_gerrit": refresh_gerrit}, daemon=True).start()
+            Thread(
+                target=self._bg_refresh,
+                kwargs={"refresh_gerrit": refresh_gerrit, "include_disabled": include_disabled},
+                daemon=True,
+            ).start()
 
     # --- Config methods ---
 
@@ -1038,12 +993,9 @@ class App:
     # --- Main loop ---
 
     def run(self) -> None:
-        """Run initial queries, start threads, enter main loop."""
+        """Initialize plugins, start background refresh and threads, enter main loop."""
         self.plugin_manager.init()
-        self.query_active_changes()
-        self.query_disabled_once()
-        if any(instance.ci_mongodb_uri for instance in self.config.instances):
-            self._start_refresh(refresh_gerrit=False)
+        self._start_refresh(include_disabled=True)
 
         reader_thread = Thread(target=self._key_reader, daemon=True)
         reader_thread.start()
