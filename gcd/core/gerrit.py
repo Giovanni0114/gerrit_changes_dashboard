@@ -1,6 +1,6 @@
 import json
 import shlex
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Literal
 
 from gcd.core.logs import ssh_logger
@@ -37,7 +37,7 @@ def apply_gerrit_change(ch: TrackedChange, data: dict) -> None:
         ApprovalEntry(label=a.get("type", "?"), value=a.get("value", ""), by=(a.get("by") or {}).get("name", ""))
         for a in patch_set.get("approvals") or []
     ]
-    ch.submitted = any(approval.is_submitted() for approval in ch.approvals)
+    ch.submitted = data.get("status") == "MERGED" or any(approval.is_submitted() for approval in ch.approvals)
     ch.abandoned = data.get("status") == "ABANDONED"
     ch.is_wip = bool(data.get("wip", False))
 
@@ -161,6 +161,50 @@ class GerritCommunication:
             return next(iter(changes))
 
         return {"error": "Change not found"}
+
+    def query_changes(
+        self, instance: GerritInstance, change_ids: Iterable[str], *, chunk_size: int = 40
+    ) -> dict[str, JsonRecord]:
+        """Query multiple changes on one instance in chunked OR expressions."""
+        if chunk_size < 1:
+            raise ValueError("chunk_size must be at least 1")
+
+        unique_ids = list(dict.fromkeys(str(cid) for cid in change_ids))
+        if not unique_ids:
+            return {}
+
+        results: dict[str, JsonRecord] = {}
+        for start in range(0, len(unique_ids), chunk_size):
+            chunk = unique_ids[start : start + chunk_size]
+            query = " OR ".join(f"change:{cid}" for cid in chunk)
+            records = self._query(instance, "--", _quote_gerrit_argument(query))
+
+            error_msg: str | None = None
+            for record in records:
+                if "error" in record:
+                    error_msg = str(record["error"] or "SSH query failed")
+                    break
+                if record.get("type") == "error":
+                    error_msg = str(record.get("message") or "Gerrit query failed")
+                    break
+
+            if error_msg is not None:
+                for cid in chunk:
+                    results[cid] = {"error": error_msg}
+                continue
+
+            chunk_set = set(chunk)
+            for record in records:
+                number = record.get("number")
+                key = str(number) if number is not None else None
+                if key is not None and key in chunk_set:
+                    results[key] = record
+
+            for cid in chunk:
+                if cid not in results:
+                    results[cid] = {"error": "Change not found"}
+
+        return results
 
     def lookup_change_by_number(
         self, instance: GerritInstance, number: int, *, include_comments: bool = False

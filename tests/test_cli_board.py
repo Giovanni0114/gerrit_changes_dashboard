@@ -28,16 +28,27 @@ class FailIfCalledGerrit:
     def query_change(self, instance, change_id):
         raise AssertionError("plain board must not query Gerrit")
 
+    def query_changes(self, instance, change_ids):
+        raise AssertionError("plain board must not query Gerrit")
+
 
 class FakeBoardGerrit:
     def __init__(self, responses: dict[tuple[str, str], dict]) -> None:
         self.responses = responses
         self.calls: list[tuple[str, str]] = []
+        self.batch_calls: list[tuple[str, list[str]]] = []
 
     def query_change(self, instance, change_id):
         key = (instance.name, change_id)
         self.calls.append(key)
         return dict(self.responses[key])
+
+    def query_changes(self, instance, change_ids):
+        ids = [str(cid) for cid in change_ids]
+        self.batch_calls.append((instance.name, ids))
+        for cid in ids:
+            self.calls.append((instance.name, cid))
+        return {cid: dict(self.responses[(instance.name, cid)]) for cid in ids}
 
 
 class OutOfOrderGerrit(FakeBoardGerrit):
@@ -45,14 +56,16 @@ class OutOfOrderGerrit(FakeBoardGerrit):
         super().__init__(responses)
         self.second_completed = Event()
 
-    def query_change(self, instance, change_id):
-        key = (instance.name, change_id)
-        self.calls.append(key)
-        if change_id == "1":
+    def query_changes(self, instance, change_ids):
+        ids = [str(cid) for cid in change_ids]
+        self.batch_calls.append((instance.name, ids))
+        for cid in ids:
+            self.calls.append((instance.name, cid))
+        if "1" in ids:
             assert self.second_completed.wait(timeout=2)
         else:
             self.second_completed.set()
-        return dict(self.responses[key])
+        return {cid: dict(self.responses[(instance.name, cid)]) for cid in ids}
 
 
 class ExternalCacheUpdateGerrit(FakeBoardGerrit):
@@ -60,11 +73,11 @@ class ExternalCacheUpdateGerrit(FakeBoardGerrit):
         super().__init__(responses)
         self.config = config
 
-    def query_change(self, instance, change_id):
+    def query_changes(self, instance, change_ids):
         external = SshCache(self.config.cache_path)
         external.cache(TrackedChange(number=99, instance="prod", subject="external update"))
         external.save_file()
-        return super().query_change(instance, change_id)
+        return super().query_changes(instance, change_ids)
 
 
 def _args(*, json_output: bool = False, reload: bool = False) -> argparse.Namespace:
@@ -519,6 +532,7 @@ def test_reload_queries_every_state_and_persists_successes(config):
     assert run(config, _args(reload=True), comm=comm, console=console) == 0
 
     assert set(comm.calls) == {("prod", str(n)) for n in range(1, 5)}
+    assert comm.batch_calls == [("prod", ["1", "2", "3", "4"])]
     cached = SshCache(config.cache_path)
     target = TrackedChange(number=1, instance="prod")
     cached.hydrate(target)
@@ -592,20 +606,20 @@ def test_failed_reload_keeps_stale_cache_and_saves_other_successes(config, capsy
 def test_reload_exception_keeps_stale_cache_and_continues(config, capsys):
     _track(
         config,
-        {"number": 1, "instance": "prod"},
+        {"number": 1, "instance": "staging"},
         {"number": 2, "instance": "prod"},
     )
     _cache(
         config,
-        TrackedChange(number=1, instance="prod", subject="stale one"),
+        TrackedChange(number=1, instance="staging", subject="stale one"),
         TrackedChange(number=2, instance="prod", subject="stale two"),
     )
 
     class RaisingGerrit(FakeBoardGerrit):
-        def query_change(self, instance, change_id):
-            if change_id == "1":
+        def query_changes(self, instance, change_ids):
+            if instance.name == "staging":
                 raise OSError("transport broke")
-            return super().query_change(instance, change_id)
+            return super().query_changes(instance, change_ids)
 
     comm = RaisingGerrit({("prod", "2"): _gerrit_change(2, "fresh two")})
     console, output = _console()
@@ -658,6 +672,35 @@ def test_reload_saves_cache_once(config, monkeypatch):
 
     assert run(config, _args(reload=True), comm=comm, console=console) == 0
     assert save_count == 1
+
+
+def test_reload_batches_queries_per_instance_and_preserves_order(config, capsys):
+    _track(
+        config,
+        {"number": 1, "instance": "staging"},
+        {"number": 2, "instance": "prod"},
+        {"number": 3, "instance": "staging"},
+        {"number": 4, "instance": "prod"},
+    )
+    comm = FakeBoardGerrit(
+        {
+            ("staging", "1"): _gerrit_change(1, "s1"),
+            ("prod", "2"): _gerrit_change(2, "p2"),
+            ("staging", "3"): _gerrit_change(3, "s3"),
+            ("prod", "4"): _gerrit_change(4, "p4"),
+        }
+    )
+
+    assert run(config, _args(json_output=True, reload=True), comm=comm) == 0
+
+    records = json.loads(capsys.readouterr().out)
+    assert [(r["instance"], r["number"], r["subject"]) for r in records] == [
+        ("staging", 1, "s1"),
+        ("prod", 2, "p2"),
+        ("staging", 3, "s3"),
+        ("prod", 4, "p4"),
+    ]
+    assert sorted(comm.batch_calls) == [("prod", ["2", "4"]), ("staging", ["1", "3"])]
 
 
 def test_reload_json_uses_normalized_schema_and_file_order(config, capsys):

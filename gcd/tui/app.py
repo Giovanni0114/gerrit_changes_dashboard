@@ -191,22 +191,42 @@ class App:
 
     # --- Query methods ---
 
-    def _query(self, ch: TrackedChange) -> tuple[TrackedChange, dict, GerritInstance | None]:
-        with self._refresh_lock:
-            instance = self.config.get_instance_by_name(ch.instance)
-        if instance is None:
-            _log.warning("query skipped: unknown instance %r for change %s", ch.instance, ch.number)
-            return ch, {"error": f'unknown instance "{ch.instance}"'}, None
-
-        return ch, self.gerrit_comm.query_change(instance, str(ch.number)), instance
+    def _query_group(
+        self, instance: GerritInstance, group: list[TrackedChange]
+    ) -> tuple[GerritInstance, list[TrackedChange], dict[str, dict]]:
+        results = self.gerrit_comm.query_changes(instance, [str(ch.number) for ch in group])
+        return instance, group, results
 
     def _do_query(self, changes: list[TrackedChange]) -> None:
         if not changes:
             return
 
-        with ThreadPoolExecutor(max_workers=len(changes) or 1) as pool:
-            for ch, data, source in pool.map(self._query, changes):
-                _store_result(ch, data, self.cache, self.plugin_manager, source=source)
+        grouped: dict[GerritInstance, list[TrackedChange]] = {}
+        unknown: list[TrackedChange] = []
+        with self._refresh_lock:
+            for ch in changes:
+                instance = self.config.get_instance_by_name(ch.instance)
+                if instance is None:
+                    unknown.append(ch)
+                else:
+                    grouped.setdefault(instance, []).append(ch)
+
+        for ch in unknown:
+            _log.warning("query skipped: unknown instance %r for change %s", ch.instance, ch.number)
+            _store_result(
+                ch, {"error": f'unknown instance "{ch.instance}"'}, self.cache, self.plugin_manager, source=None
+            )
+
+        if not grouped:
+            return
+
+        with ThreadPoolExecutor(max_workers=len(grouped) or 1) as pool:
+            futures = [pool.submit(self._query_group, instance, group) for instance, group in grouped.items()]
+            for future in futures:
+                instance, group, results = future.result()
+                for ch in group:
+                    data = results.get(str(ch.number), {"error": "Change not found"})
+                    _store_result(ch, data, self.cache, self.plugin_manager, source=instance)
 
     def query_active_changes(self) -> None:
         self._do_query(self.changes.get_running())
@@ -964,22 +984,28 @@ class App:
         with self._refresh_lock:
             self._ci_counts = counts
 
-    def _bg_refresh(self, *, refresh_gerrit: bool = True) -> None:
+    def _bg_refresh(self, *, refresh_gerrit: bool = True, include_disabled: bool = False) -> None:
         """Refresh Gerrit and CI in the background, then signal completion."""
         try:
             if refresh_gerrit:
                 self.query_active_changes()
+                if include_disabled:
+                    self.query_disabled_once()
             self._refresh_ci_counts()
         finally:
             self.refresh_done.set()
 
-    def _start_refresh(self, *, refresh_gerrit: bool = True) -> None:
+    def _start_refresh(self, *, refresh_gerrit: bool = True, include_disabled: bool = False) -> None:
         """Kick off a background refresh if one isn't running."""
         if self.refresh_done.is_set():
             self.refresh_done.clear()
             self.refresh_pending = True
             self.seconds_since_refresh = 0.0
-            Thread(target=self._bg_refresh, kwargs={"refresh_gerrit": refresh_gerrit}, daemon=True).start()
+            Thread(
+                target=self._bg_refresh,
+                kwargs={"refresh_gerrit": refresh_gerrit, "include_disabled": include_disabled},
+                daemon=True,
+            ).start()
 
     # --- Config methods ---
 
@@ -1038,12 +1064,9 @@ class App:
     # --- Main loop ---
 
     def run(self) -> None:
-        """Run initial queries, start threads, enter main loop."""
+        """Initialize plugins, start background refresh and threads, enter main loop."""
         self.plugin_manager.init()
-        self.query_active_changes()
-        self.query_disabled_once()
-        if any(instance.ci_mongodb_uri for instance in self.config.instances):
-            self._start_refresh(refresh_gerrit=False)
+        self._start_refresh(include_disabled=True)
 
         reader_thread = Thread(target=self._key_reader, daemon=True)
         reader_thread.start()

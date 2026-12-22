@@ -155,12 +155,75 @@ def test_run_initializes_plugins_before_querying_changes(app, monkeypatch):
     }
     app.gerrit_comm.comments_response = [{"message": "gate started https://ci.example/1"}]
     app.running = False
-    monkeypatch.setattr("gcd.tui.app.Thread", MagicMock())
+
+    class SyncThread:
+        def __init__(self, *, target, kwargs=None, daemon=None):
+            self.target = target
+            self.kwargs = kwargs or {}
+
+        def start(self):
+            if self.target == app._bg_refresh:
+                self.target(**self.kwargs)
+
+    monkeypatch.setattr("gcd.tui.app.Thread", SyncThread)
     monkeypatch.setattr("gcd.tui.app.Live", MagicMock())
 
     app.run()
 
     assert change.comments == ["Gate started at https://ci.example/1"]
+
+
+def test_run_enters_live_immediately_and_starts_background_refresh_with_disabled(app, monkeypatch):
+    add(app, 1)
+    add(app, 2, disabled=True)
+    app.running = False
+    events: list[str] = []
+
+    def fail_sync_query():
+        raise AssertionError("run() must not block on synchronous query_active_changes()")
+
+    def record_start_refresh(*, refresh_gerrit: bool = True, include_disabled: bool = False) -> None:
+        events.append(f"start_refresh:{refresh_gerrit}:{include_disabled}")
+
+    class RecordingLive:
+        def __init__(self, *args, **kwargs):
+            events.append("live_init")
+
+        def __enter__(self):
+            events.append("live_enter")
+            return MagicMock()
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(app, "query_active_changes", fail_sync_query)
+    monkeypatch.setattr(app, "query_disabled_once", fail_sync_query)
+    monkeypatch.setattr(app, "_start_refresh", record_start_refresh)
+    monkeypatch.setattr("gcd.tui.app.Thread", MagicMock())
+    monkeypatch.setattr("gcd.tui.app.Live", RecordingLive)
+
+    app.run()
+
+    assert events == ["start_refresh:True:True", "live_init", "live_enter"]
+
+
+def test_do_query_batches_per_instance_and_records_unknown_instances(app):
+    prod_one = add(app, 1, instance="prod")
+    staging_one = add(app, 2, instance="staging")
+    prod_two = add(app, 3, instance="prod")
+    unknown = add(app, 4, instance="retired")
+    app.gerrit_comm.query_response = {"subject": "Batched"}
+
+    app._do_query([prod_one, staging_one, prod_two, unknown])
+
+    batch_calls = [args for name, args in app.gerrit_comm.calls if name == "query_changes"]
+    assert len(batch_calls) == 2
+    by_instance = {instance.name: ids for instance, ids in batch_calls}
+    assert by_instance == {"prod": ["1", "3"], "staging": ["2"]}
+    assert prod_one.subject == "Batched"
+    assert prod_two.subject == "Batched"
+    assert staging_one.subject == "Batched"
+    assert unknown.error == 'unknown instance "retired"'
 
 
 @pytest.mark.parametrize("number", [None, "789", True, 0, -1])
