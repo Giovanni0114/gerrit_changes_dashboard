@@ -496,6 +496,112 @@ def test_review_message_reports_every_failure_when_nothing_is_published(app):
     assert "red" in app.status_msg
 
 
+@pytest.mark.parametrize(
+    ("method_name", "extra_args", "gerrit_method", "gerrit_args"),
+    [
+        ("review_set_automerge", (), "review_set_automerge", ()),
+        ("review_code_review", (2,), "review_code_review", (2,)),
+        ("review_abandon", (), "review_abandon", ()),
+        ("review_restore", (), "review_restore", ()),
+        ("review_submit", (), "review_submit", ()),
+        ("review_rebase", (), "review_rebase", ()),
+    ],
+)
+def test_review_batch_calls_gerrit_and_refreshes_once(app, method_name, extra_args, gerrit_method, gerrit_args):
+    app._start_refresh = MagicMock()
+    add(app, 101, current_revision="rev1")
+    add(app, 202, instance="staging", current_revision="rev2")
+
+    getattr(app, method_name)(idx(1, 2), *extra_args)
+
+    assert app.gerrit_comm.calls == [
+        (gerrit_method, (app.config.default_instance, "rev1", *gerrit_args)),
+        (gerrit_method, (app.config.instances[1], "rev2", *gerrit_args)),
+    ]
+    assert "2 changes" in app.status_msg
+    assert "green" in app.status_msg
+    app._start_refresh.assert_called_once()
+
+
+def test_review_batch_aggregates_partial_failures_and_refreshes_once(app):
+    app._start_refresh = MagicMock()
+    add(app, 101, current_revision="bad")
+    add(app, 202, current_revision="good")
+    responses = iter([{"error": "permission denied"}, {"success": True}])
+
+    def review_submit(instance, revision):
+        app.gerrit_comm._record("review_submit", instance, revision)
+        return next(responses)
+
+    app.gerrit_comm.review_submit = review_submit
+
+    app.review_submit(idx(1, 2))
+
+    assert [args[1] for name, args in app.gerrit_comm.calls if name == "review_submit"] == ["bad", "good"]
+    assert "1 of 2" in app.status_msg
+    assert "#101" in app.status_msg
+    assert "permission denied" in app.status_msg
+    assert "yellow" in app.status_msg
+    app._start_refresh.assert_called_once()
+
+
+def test_review_automerge_batch_reports_guard_failure_without_blocking_valid_change(app):
+    app._start_refresh = MagicMock()
+    add(app, 101, current_revision="rev1", submitted=True)
+    add(app, 202, current_revision="rev2")
+
+    app.review_set_automerge(idx(1, 2))
+
+    assert app.gerrit_comm.calls == [("review_set_automerge", (app.config.default_instance, "rev2"))]
+    assert "1 of 2" in app.status_msg
+    assert "#101" in app.status_msg
+    assert "already submitted" in app.status_msg
+    assert "yellow" in app.status_msg
+    app._start_refresh.assert_called_once()
+
+
+def test_review_batch_all_failures_reports_every_error_without_refresh(app):
+    app._start_refresh = MagicMock()
+    add(app, 101)
+    add(app, 202, instance="retired", current_revision="unknown")
+
+    app.review_rebase(idx(1, 2))
+
+    assert not app.gerrit_comm.called("review_rebase")
+    assert "0 of 2" in app.status_msg
+    assert "#101" in app.status_msg
+    assert "#202" in app.status_msg
+    assert "red" in app.status_msg
+    app._start_refresh.assert_not_called()
+
+
+def test_review_batch_escapes_rich_markup_in_gerrit_errors(app):
+    app._start_refresh = MagicMock()
+    app.gerrit_comm.review_response = {"error": "[red]rejected[/red]"}
+    add(app, 101, current_revision="rev1")
+
+    app.review_submit(idx(1))
+
+    assert r"\[red]rejected\[/red]" in app.status_msg
+    assert "[red]rejected[/red]" not in app.status_msg
+    assert app.status_msg.startswith("[red]")
+    assert app.status_msg.endswith("[/red]")
+    app._start_refresh.assert_not_called()
+
+
+@pytest.mark.parametrize("score", [-3, 3])
+def test_review_code_review_rejects_out_of_range_score(app, score):
+    app._start_refresh = MagicMock()
+    add(app, 101, current_revision="rev1")
+
+    app.review_code_review(idx(1), score)
+
+    assert not app.gerrit_comm.called("review_code_review")
+    assert f"Score out of range: {score}" in app.status_msg
+    assert "red" in app.status_msg
+    app._start_refresh.assert_not_called()
+
+
 # --- gerrit JSON -> model mapping ---
 
 
