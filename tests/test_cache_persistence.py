@@ -85,7 +85,7 @@ def test_evict_removing_nothing_stays_clean(tmp_path):
     assert cache.save_file() is False
 
 
-def test_owner_and_patchset_round_trip_through_cache(tmp_path):
+def test_owner_patchset_and_updated_at_round_trip_through_cache(tmp_path):
     path = tmp_path / "cache.json"
     cache = SshCache(path)
     source = TrackedChange(
@@ -93,6 +93,7 @@ def test_owner_and_patchset_round_trip_through_cache(tmp_path):
         instance="prod",
         owner={"name": "Jane Doe", "email": "jane@example.com"},
         current_patchset_number=4,
+        updated_at=1700000000,
     )
 
     cache.cache(source)
@@ -103,9 +104,10 @@ def test_owner_and_patchset_round_trip_through_cache(tmp_path):
 
     assert target.owner == {"name": "Jane Doe", "email": "jane@example.com"}
     assert target.current_patchset_number == 4
+    assert target.updated_at == 1700000000
 
 
-def test_cache_without_owner_remains_readable(tmp_path):
+def test_cache_without_owner_or_updated_at_remains_readable(tmp_path):
     path = tmp_path / "cache.json"
     path.write_text(
         json.dumps(
@@ -132,3 +134,25 @@ def test_cache_without_owner_remains_readable(tmp_path):
     assert target.subject == "cached subject"
     assert target.owner is None
     assert target.current_patchset_number == 4
+    assert target.updated_at is None
+
+
+def test_cache_entry_rejects_bool_updated_at(tmp_path):
+    path = tmp_path / "cache.json"
+    path.write_text(
+        json.dumps(
+            {
+                "1:prod": {
+                    "subject": "bad timestamp",
+                    "updated_at": True,
+                }
+            }
+        )
+        + "\n"
+    )
+    target = TrackedChange(number=1, instance="prod")
+
+    SshCache(path).hydrate(target)
+
+    assert target.subject is None
+    assert target.updated_at is None

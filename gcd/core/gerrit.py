@@ -18,6 +18,15 @@ class GerritQueryError(RuntimeError):
     """The server did not return a usable result for the query."""
 
 
+def _parse_int(value: object) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def apply_gerrit_change(ch: TrackedChange, data: dict) -> None:
     """Update the Gerrit fields of a tracked change from a successful query."""
     ch.subject = data.get("subject")
@@ -25,6 +34,7 @@ def apply_gerrit_change(ch: TrackedChange, data: dict) -> None:
     owner = data.get("owner")
     ch.owner = owner.copy() if isinstance(owner, dict) else None
     ch.url = data.get("url")
+    ch.updated_at = _parse_int(data.get("lastUpdated"))
 
     patch_set = data.get("currentPatchSet") or {}
     ch.current_revision = patch_set.get("revision")

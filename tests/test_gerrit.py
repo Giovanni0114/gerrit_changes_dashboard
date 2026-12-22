@@ -203,3 +203,33 @@ def test_apply_gerrit_change_marks_merged_status_as_submitted_without_subm_appro
     apply_gerrit_change(ch, {"status": "MERGED", "currentPatchSet": {"approvals": []}})
 
     assert ch.submitted is True
+
+
+@pytest.mark.parametrize(
+    ("raw_value", "expected"),
+    [
+        (1700000000, 1700000000),
+        ("1700000000", 1700000000),
+        (None, None),
+        ("", None),
+        ("not-a-timestamp", None),
+        (True, None),
+        (False, None),
+        ({}, None),
+        ([], None),
+    ],
+)
+def test_apply_gerrit_change_parses_last_updated(raw_value, expected):
+    ch = TrackedChange(number=42, instance="prod", updated_at=123)
+
+    apply_gerrit_change(ch, {"lastUpdated": raw_value})
+
+    assert ch.updated_at == expected
+
+
+def test_apply_gerrit_change_clears_updated_at_when_empty():
+    ch = TrackedChange(number=42, instance="prod", updated_at=1700000000)
+
+    apply_gerrit_change(ch, {})
+
+    assert ch.updated_at is None

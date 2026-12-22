@@ -91,6 +91,7 @@ class TrackedChange:
     url: str | None = None
     current_revision: str | None = None
     current_patchset_number: int | None = None
+    updated_at: int | None = None
     error: str | None = None
 
     modified: bool = field(default=False, init=False)

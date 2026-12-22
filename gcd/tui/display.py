@@ -1,4 +1,5 @@
 import re
+import time
 import urllib.parse
 from datetime import datetime
 from typing import Iterable, List
@@ -129,6 +130,24 @@ def build_footer(
     return Text.from_markup(caption, justify="center")
 
 
+def format_age(updated_at: int | None, *, now: float | None = None) -> str:
+    """Format a Unix timestamp as a compact age string."""
+    if updated_at is None:
+        return ""
+    elapsed = max(0, int((time.time() if now is None else now) - updated_at))
+    if elapsed < 60:
+        return f"{elapsed}s"
+    if elapsed < 3600:
+        return f"{elapsed // 60}m"
+    if elapsed < 86400:
+        return f"{elapsed // 3600}h"
+    if elapsed < 86400 * 30:
+        return f"{elapsed // 86400}d"
+    if elapsed < 86400 * 365:
+        return f"{elapsed // (86400 * 30)}mo"
+    return f"{elapsed // (86400 * 365)}y"
+
+
 def build_table(
     changes: list[TrackedChange],
     selected_rows: frozenset[int] | None = None,
@@ -138,6 +157,7 @@ def build_table(
     *,
     selected_changes: frozenset[ChangeIdentifier] = frozenset(),
     ci_counts: dict[ChangeIdentifier, CiJobCounts] | None = None,
+    now: float | None = None,
 ) -> Table:
     table = Table(
         expand=True,
@@ -151,7 +171,8 @@ def build_table(
 
     table.add_column("idx", style="dim", no_wrap=True, width=3)
 
-    table.add_column("Number", style="magenta", no_wrap=True, width=6)
+    table.add_column("Number", style="magenta", no_wrap=True, width=10)
+    table.add_column("Age", style="dim", justify="right", no_wrap=True, width=4)
     table.add_column("Project", no_wrap=True, width=20)
     table.add_column("Subject", max_width=50, no_wrap=True, width=50)
     table.add_column("Comments", no_wrap=False, ratio=40)
@@ -164,6 +185,7 @@ def build_table(
         styles = {
             "idx": "dim",
             "number": "magenta",
+            "age": "dim",
             "subject": "",
             "project": "",
             "approvals": "",
@@ -175,6 +197,7 @@ def build_table(
             styles["number"] += f" link {ch.url}"
 
         number_text = str(ch.number) if ch.number is not None else "<unknown>"
+        age_text = format_age(ch.updated_at, now=now)
         subject_text = ch.subject or "<unknown>"
         project_text = ch.project or "<unknown>"
         comments_text = None
@@ -204,6 +227,7 @@ def build_table(
                 styles["row"] = "on #1e5944"
 
         if ch.deleted:
+            styles["age"] += " strike"
             styles["subject"] += " strike dim"
             styles["project"] += " strike dim"
             styles["row"] = " on #1c1c1c"
@@ -216,6 +240,7 @@ def build_table(
             approvals_text = Text("disabled", style="dim yellow")
 
         elif ch.abandoned:
+            styles["age"] += " strike"
             styles["subject"] += " strike dim"
             styles["project"] += " strike dim"
             styles["row"] = "on #1c1c1c"
@@ -236,12 +261,17 @@ def build_table(
 
         comments_text = comments_text or enumerate_comments(ch.comments)
 
+        number_cell = Text(number_text, style=styles["number"])
+        if ch.current_patchset_number is not None:
+            number_cell.append(f"/{ch.current_patchset_number}", style=f"dim {styles['number']}")
+
         idx_text = f"*{idx}" if idx == cursor_row else str(idx)
         elements = [Text(idx_text, style=styles["idx"])]
 
         elements.extend(
             [
-                Text(number_text, style=styles["number"]),
+                number_cell,
+                Text(age_text, style=styles["age"]),
                 Text(project_text, style=styles["project"]),
                 Text(subject_text, style=styles["subject"]),
                 linkify_text(comments_text, style=styles["comments"]),

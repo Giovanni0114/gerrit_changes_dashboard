@@ -242,6 +242,7 @@ def test_endpoint_reload_clears_only_gerrit_metadata(app: app_module.App, owner:
         url="https://gerrit.example.com/42",
         current_revision="old-revision",
         current_patchset_number=5,
+        updated_at=1700000000,
         error="Old error",
         submitted=True,
         abandoned=True,
@@ -264,7 +265,16 @@ def test_endpoint_reload_clears_only_gerrit_metadata(app: app_module.App, owner:
     app._paint(_terminal_live())
     record = lookup_row(owner.changes_path, 1)
     assert record["ssh_endpoint"] == ["gerrit.example.com", "29418"]
-    for field in ("subject", "project", "owner", "url", "current_revision", "current_patchset_number", "error"):
+    for field in (
+        "subject",
+        "project",
+        "owner",
+        "url",
+        "current_revision",
+        "current_patchset_number",
+        "updated_at",
+        "error",
+    ):
         assert record.get(field) is None, field
     assert record["approvals"] == []
     assert not any(record[field] for field in ("submitted", "abandoned", "is_wip"))

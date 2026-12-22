@@ -429,6 +429,7 @@ def test_cached_json_uses_normalized_schema(config, capsys):
         "url",
         "current_revision",
         "current_patchset_number",
+        "updated_at",
         "submitted",
         "abandoned",
         "is_wip",
@@ -441,6 +442,7 @@ def test_cached_json_uses_normalized_schema(config, capsys):
         "ci_passed_jobs",
         "ci_failed_jobs",
     }
+    assert records[0]["updated_at"] is None
     assert records[0]["ci_running_jobs"] is None
     assert records[0]["comments"] == ["Follow up\nwith reviewer", "#release"]
     assert records[0]["approvals"] == [{"label": "Code-Review", "value": "2", "by": "Reviewer"}]
