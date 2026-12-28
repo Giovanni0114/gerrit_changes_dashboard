@@ -187,7 +187,7 @@ class GerritCommunication:
         for start in range(0, len(unique_ids), chunk_size):
             chunk = unique_ids[start : start + chunk_size]
             query = " OR ".join(f"change:{cid}" for cid in chunk)
-            records = self._query(instance, "--", _quote_gerrit_argument(query))
+            records = self._query(instance, "--", _quote_gerrit_argument(query), include_stats=True)
 
             error_msg: str | None = None
             for record in records:
@@ -197,6 +197,11 @@ class GerritCommunication:
                 if record.get("type") == "error":
                     error_msg = str(record.get("message") or "Gerrit query failed")
                     break
+
+            if error_msg is None and any(
+                record.get("type") == "stats" and record.get("moreChanges") for record in records
+            ):
+                error_msg = "Gerrit returned an incomplete query response"
 
             if error_msg is not None:
                 for cid in chunk:
