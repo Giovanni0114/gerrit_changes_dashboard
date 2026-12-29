@@ -124,7 +124,7 @@ def test_ci_column_counts_running_and_failed_jobs_on_the_current_gerrit_patchset
         elif passed == 0:
             assert "0 jobs across all patchsets · 0 on patchset 7" in rendered
 
-    assert str(next(iter(tables[0].columns[3].cells))) == "Updated subject"
+    assert str(next(iter(tables[0].columns[4].cells))) == "Updated subject"
     ci_column = tables[0].columns[-1]
     assert ci_column.header == "CI"
     assert ci_column.width == 8

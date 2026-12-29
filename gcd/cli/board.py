@@ -266,7 +266,7 @@ def _reload(
     comm: GerritCommunication | None,
 ) -> list[dict]:
     communication = comm or GerritCommunication()
-    query_items: list[tuple[int, GerritInstance, TrackedChange]] = []
+    grouped: dict[GerritInstance, list[tuple[int, TrackedChange]]] = {}
     records: list[dict | None] = [None] * len(changes)
     refreshed: list[TrackedChange] = []
 
@@ -275,26 +275,36 @@ def _reload(
         if instance is None:
             records[index] = board_record(ch, f'unknown instance "{ch.instance}"')
         else:
-            query_items.append((index, instance, ch))
+            grouped.setdefault(instance, []).append((index, ch))
 
-    if query_items:
-        with ThreadPoolExecutor() as pool:
+    if grouped:
+        with ThreadPoolExecutor(max_workers=len(grouped) or 1) as pool:
             futures = [
-                (index, ch, pool.submit(communication.query_change, instance, str(ch.number)))
-                for index, instance, ch in query_items
+                (
+                    group,
+                    pool.submit(
+                        communication.query_changes,
+                        instance,
+                        [str(ch.number) for _, ch in group],
+                    ),
+                )
+                for instance, group in grouped.items()
             ]
-            for index, ch, future in futures:
+            for group, future in futures:
                 try:
-                    data = future.result()
+                    results = future.result()
                 except (OSError, RuntimeError, ValueError) as ex:
-                    records[index] = board_record(ch, str(ex))
+                    for index, ch in group:
+                        records[index] = board_record(ch, str(ex))
                     continue
-                if "error" in data:
-                    records[index] = board_record(ch, str(data["error"]))
-                    continue
-                apply_gerrit_change(ch, data)
-                refreshed.append(ch)
-                records[index] = board_record(ch)
+                for index, ch in group:
+                    data = results.get(str(ch.number), {"error": "Change not found"})
+                    if "error" in data:
+                        records[index] = board_record(ch, str(data["error"]))
+                        continue
+                    apply_gerrit_change(ch, data)
+                    refreshed.append(ch)
+                    records[index] = board_record(ch)
 
     if refreshed:
         latest_cache = SshCache(config.cache_path)
