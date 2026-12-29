@@ -13,6 +13,7 @@ from gcd.core.logs import app_logger
 from gcd.core.models import ChangeIdentifier, TrackedChange
 
 _logger = app_logger()
+SUBMIT_READY_NOTE = "READY TO SUBMIT"
 
 
 def _file_version(stat: os.stat_result) -> tuple[int, int, int]:
@@ -71,6 +72,12 @@ def _match_disk_rows(base: list[_Entry], disk: list[tuple[int, _Entry]]) -> dict
     }
 
 
+def _merge_comment_appends(existing: tuple[str, ...], additions: tuple[str, ...]) -> tuple[str, ...]:
+    if SUBMIT_READY_NOTE in existing:
+        additions = tuple(comment for comment in additions if comment != SUBMIT_READY_NOTE)
+    return (*existing, *additions)
+
+
 def _merge_comments(
     base: tuple[str, ...],
     local: tuple[str, ...],
@@ -81,9 +88,9 @@ def _merge_comments(
     if disk == base or local == disk:
         return local
     if len(local) >= len(base) and local[: len(base)] == base:
-        return (*disk, *local[len(base) :])
+        return _merge_comment_appends(disk, local[len(base) :])
     if len(disk) >= len(base) and disk[: len(base)] == base:
-        return (*local, *disk[len(base) :])
+        return _merge_comment_appends(local, disk[len(base) :])
     _logger.warning("conflicting comment edits in changes file; keeping local comments")
     return local
 

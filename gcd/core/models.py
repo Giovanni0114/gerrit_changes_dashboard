@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
@@ -21,16 +22,43 @@ class ApprovalEntry:
     label: str
     value: str
     by: str
+    voter_id: str | None = field(default=None, compare=False)
 
     def is_submitted(self) -> bool:
         return self.label.upper() == "SUBM"
+
+    def display_key(self) -> tuple[str, str, str]:
+        return str(self.label), str(self.by), str(self.value)
+
+    def voter_key(self) -> tuple[str, str, str]:
+        label, name, value = self.display_key()
+        return label, self.voter_id or f"name:{name}", value
 
 
 type ApprovalSnapshot = frozenset[tuple[str, str, str]]
 
 
 def approval_snapshot(approvals: Iterable[ApprovalEntry]) -> ApprovalSnapshot:
-    return frozenset((str(approval.label), str(approval.by), str(approval.value)) for approval in approvals)
+    return frozenset(approval.voter_key() for approval in approvals)
+
+
+def changed_approval_snapshot(previous: list[ApprovalEntry], current: list[ApprovalEntry]) -> ApprovalSnapshot | None:
+    old = approval_snapshot(previous)
+    new = approval_snapshot(current)
+    if old == new:
+        return None
+
+    # Older cache entries store only display names. Match those votes by name
+    # after removing votes that already match by account.
+    removed_keys = old - new
+    added_keys = new - old
+    removed = [approval for approval in previous if approval.voter_key() in removed_keys]
+    added = [approval for approval in current if approval.voter_key() in added_keys]
+    if all(approval.voter_id is None for approval in removed) and Counter(
+        approval.display_key() for approval in removed
+    ) == Counter(approval.display_key() for approval in added):
+        return None
+    return new
 
 
 @dataclass(frozen=True)

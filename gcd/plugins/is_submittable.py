@@ -1,3 +1,4 @@
+from gcd.core.changes import SUBMIT_READY_NOTE
 from gcd.core.gerrit import GerritQueryError
 from gcd.core.models import (
     ApprovalSnapshot,
@@ -7,8 +8,6 @@ from gcd.core.models import (
     TrackedChange,
     approval_snapshot,
 )
-
-READY_NOTE = "READY TO SUBMIT"
 
 
 def _has_negative_verification(approvals: ApprovalSnapshot) -> bool:
@@ -69,10 +68,10 @@ class IsSubmittablePlugin(BasePlugin):
             return
 
         with changes.background_update(change) as accepted:
-            if not accepted or READY_NOTE in change.comments:
+            if not accepted or SUBMIT_READY_NOTE in change.comments:
                 return
             if self._matches_snapshot(change, source, revision, approvals):
-                change.comments.append(READY_NOTE)
+                change.comments.append(SUBMIT_READY_NOTE)
                 change.modified = True
 
 

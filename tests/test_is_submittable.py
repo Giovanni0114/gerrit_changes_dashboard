@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from gcd.core.changes import Changes
 from gcd.core.config import AppConfig
 from gcd.core.models import ChangeIdentifier
 from gcd.core.ssh import SshResult
@@ -18,11 +19,13 @@ REVIEW = ("Code-Review", "2")
 class GerritReplies:
     def __init__(self) -> None:
         self.votes: list[tuple[str, str]] = [REVIEW]
+        self.review_username: str | None = None
         self.revision: str | None = "abc"
         self.match: str | None = "abc"
         self.status = "NEW"
         self.wip = False
         self.check_error = False
+        self.invalid_encoding = False
         self.refresh_error = False
         self.during_check: Callable[[], None] | None = None
         self.checked_hosts: list[str] = []
@@ -36,11 +39,18 @@ class GerritReplies:
                 self.during_check()
             if self.check_error:
                 return SshResult(False, duration=0.1, msg="connection failed")
+            if self.invalid_encoding:
+                b"\xff".decode("utf-8")
             rows = [{"number": 42, "currentPatchSet": {"revision": self.match}}] if self.match else []
         else:
             if self.refresh_error:
                 return SshResult(False, duration=0.1, msg="refresh failed")
-            approvals = [{"type": label, "value": value, "by": {"name": label}} for label, value in self.votes]
+            approvals = []
+            for label, value in self.votes:
+                voter = {"name": label}
+                if label == "Code-Review" and self.review_username:
+                    voter["username"] = self.review_username
+                approvals.append({"type": label, "value": value, "by": voter})
             rows = [
                 {
                     "number": 42,
@@ -128,6 +138,37 @@ def test_unchanged_approvals_need_no_check_even_in_a_different_order_or_after_re
     assert replies.checked_hosts == []
 
 
+def test_different_voter_with_the_same_name_triggers_a_check_after_restart(board: OpenDashboard) -> None:
+    app, replies = board()
+    replies.review_username = "first-reviewer"
+    replies.match = None
+    app._bg_refresh()
+    assert replies.checked_hosts == [PROD]
+    app.cache.save_file()
+
+    restarted, replies = board()
+    replies.review_username = "first-reviewer"
+    restarted._bg_refresh()
+    assert replies.checked_hosts == []
+
+    replies.review_username = "second-reviewer"
+    restarted._bg_refresh()
+    assert replies.checked_hosts == [PROD]
+    assert restarted.changes.by_id(CHANGE).comments == ["#keep", READY]
+
+
+def test_legacy_cached_vote_with_the_same_name_and_value_does_not_repeat_the_check(board: OpenDashboard) -> None:
+    app, replies = board()
+    app._bg_refresh()
+    assert replies.checked_hosts == [PROD]
+    app.cache.save_file()
+
+    restarted, replies = board()
+    replies.review_username = "first-reviewer"
+    restarted._bg_refresh()
+    assert replies.checked_hosts == []
+
+
 @pytest.mark.parametrize("condition", ["MERGED", "ABANDONED", "wip", "disabled", "deleted", "unknown revision"])
 def test_ineligible_changes_are_not_checked(board: OpenDashboard, condition: str) -> None:
     app, replies = board()
@@ -170,16 +211,21 @@ def test_failed_refresh_does_not_trigger_a_check(board: OpenDashboard) -> None:
     assert app.changes.by_id(CHANGE).comments == ["#keep"]
 
 
-def test_failed_readiness_check_logs_and_allows_retry(board: OpenDashboard, caplog: pytest.LogCaptureFixture) -> None:
+@pytest.mark.parametrize("invalid_encoding", [False, True])
+def test_failed_readiness_check_logs_and_allows_retry(
+    board: OpenDashboard, caplog: pytest.LogCaptureFixture, invalid_encoding: bool
+) -> None:
     app, replies = board()
-    replies.check_error = True
+    replies.check_error = not invalid_encoding
+    replies.invalid_encoding = invalid_encoding
     app._bg_refresh()
     assert app.changes.by_id(CHANGE).comments == ["#keep"]
     assert "[is_submittable:prod]" in caplog.text
     assert "change 42" in caplog.text
-    assert "connection failed" in caplog.text
+    assert ("codec can't decode" if invalid_encoding else "connection failed") in caplog.text
 
     replies.check_error = False
+    replies.invalid_encoding = False
     replies.votes = [("Code-Review", "1")]
     app._bg_refresh()
 
@@ -236,3 +282,18 @@ def test_one_saved_note_survives_restart_and_a_later_negative_vote(board: OpenDa
     replies.votes = [REVIEW]
     restarted._bg_refresh()
     assert restarted.changes.by_id(CHANGE).comments == ["#keep", READY]
+
+
+def test_save_merges_a_concurrent_readiness_note_without_losing_other_comments(board: OpenDashboard) -> None:
+    app, _ = board()
+    other_writer = Changes(app.config.changes_path)
+    app._bg_refresh()
+    assert app.changes.by_id(CHANGE).comments == ["#keep", READY]
+
+    other_writer.by_id(CHANGE).comments.extend([READY, "#other", "repeat", "repeat"])
+    assert other_writer.save_changes()
+    app.changes.by_id(CHANGE).comments.append("local note")
+    assert app.changes.save_changes()
+
+    saved = Changes(app.config.changes_path).by_id(CHANGE)
+    assert saved.comments == ["#keep", READY, "#other", "repeat", "repeat", "local note"]

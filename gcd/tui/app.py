@@ -33,7 +33,7 @@ from gcd.core.models import (
     GerritInstance,
     Index,
     TrackedChange,
-    approval_snapshot,
+    changed_approval_snapshot,
 )
 from gcd.core.plugin_manager import PluginManager
 from gcd.core.utils import Arrow, NoEcho
@@ -107,8 +107,8 @@ def _store_result(
             ch.waiting = False
 
         if emit_approval_change and source is not None and ch.is_running() and ch.current_revision:
-            snapshot = approval_snapshot(approvals)
-            if snapshot != approval_snapshot(old_approvals):
+            snapshot = changed_approval_snapshot(old_approvals, approvals)
+            if snapshot is not None:
                 approval_change = ch.current_revision, snapshot
 
         cache.cache(ch)

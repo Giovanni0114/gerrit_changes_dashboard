@@ -52,13 +52,18 @@ class CacheEntry:
             "submitted": self.submitted,
             "abandoned": self.abandoned,
             "is_wip": self.is_wip,
-            "approvals": [{"label": a.label, "value": a.value, "by": a.by} for a in self.approvals],
+            "approvals": [
+                {"label": a.label, "value": a.value, "by": a.by} | ({"voter_id": a.voter_id} if a.voter_id else {})
+                for a in self.approvals
+            ],
         }
 
     @classmethod
     def from_json(cls, data: dict) -> "CacheEntry":
         approvals = [
-            ApprovalEntry(label=a.get("label", "?"), value=a.get("value", ""), by=a.get("by", ""))
+            ApprovalEntry(
+                label=a.get("label", "?"), value=a.get("value", ""), by=a.get("by", ""), voter_id=a.get("voter_id")
+            )
             for a in data.get("approvals", [])
             if isinstance(a, dict)
         ]
