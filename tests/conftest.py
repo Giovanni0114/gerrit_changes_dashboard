@@ -18,6 +18,7 @@ import pytest
 from gcd.core import live_board
 from gcd.core.changes import Changes
 from gcd.core.config import AppConfig
+from gcd.core.gerrit import GerritCommunication
 from gcd.core.models import AppContext
 from gcd.tui.app import App
 from gcd.tui.input_handler import InputHandler
@@ -180,6 +181,7 @@ class SpyAppContext:
     def __init__(self, config: AppConfig, changes: Changes) -> None:
         self.config = config
         self.changes = changes
+        self.gerrit_comm = MagicMock(spec=GerritCommunication)
         self.status_msg = ""
         for name in _protocol_methods():
             setattr(self, name, MagicMock(name=name))

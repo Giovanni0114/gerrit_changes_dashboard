@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
@@ -10,6 +10,7 @@ from gcd.core.utils import get_email_from_git_config
 
 if TYPE_CHECKING:
     from gcd.core import changes, config
+    from gcd.core.gerrit import GerritCommunication
 
 CommentRecord = dict[str, object]
 CommentQueryResult = list[CommentRecord] | dict[str, str]
@@ -23,6 +24,13 @@ class ApprovalEntry:
 
     def is_submitted(self) -> bool:
         return self.label.upper() == "SUBM"
+
+
+type ApprovalSnapshot = frozenset[tuple[str, str, str]]
+
+
+def approval_snapshot(approvals: Iterable[ApprovalEntry]) -> ApprovalSnapshot:
+    return frozenset((str(approval.label), str(approval.by), str(approval.value)) for approval in approvals)
 
 
 @dataclass(frozen=True)
@@ -170,6 +178,7 @@ class Context(dict[str, str]):
 class AppContext(Protocol):
     changes: changes.Changes
     config: config.AppConfig
+    gerrit_comm: GerritCommunication
     status_msg: str
 
     def toggle_waiting(self, rows: Index) -> None: ...
@@ -248,6 +257,12 @@ class BasePlugin(ABC):
     def on_new_approval(self, change_id: ChangeIdentifier, new_approval: ApprovalEntry) -> None:
         self.log.info("new_approval event handler not implemented")
 
+    def on_approvals_changed(
+        self, change: TrackedChange, source: GerritInstance, revision: str, approvals: ApprovalSnapshot
+    ) -> None:
+        """Handle a complete approval snapshot if the plugin needs it."""
+        return None
+
     def on_status_changed(self, change_id: ChangeIdentifier, new_status: tuple[str, bool]) -> None:
         self.log.info("status_changed event handler not implemented")
 
@@ -255,4 +270,4 @@ class BasePlugin(ABC):
         self.log.info("new_change event handler not implemented")
 
 
-PluginEvent = Literal["new_comment", "new_approval", "status_changed", "new_change", "activate"]
+PluginEvent = Literal["new_comment", "new_approval", "approvals_changed", "status_changed", "new_change", "activate"]

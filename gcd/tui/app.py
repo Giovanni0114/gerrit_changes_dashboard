@@ -26,7 +26,15 @@ from gcd.core.config import AppConfig, Layout
 from gcd.core.gerrit import GerritCommunication, apply_gerrit_change
 from gcd.core.live_board import LiveBoard, LiveBoardError
 from gcd.core.logs import app_logger
-from gcd.core.models import ChangeIdentifier, CommentQueryResult, GerritInstance, Index, TrackedChange
+from gcd.core.models import (
+    ApprovalSnapshot,
+    ChangeIdentifier,
+    CommentQueryResult,
+    GerritInstance,
+    Index,
+    TrackedChange,
+    approval_snapshot,
+)
 from gcd.core.plugin_manager import PluginManager
 from gcd.core.utils import Arrow, NoEcho
 from gcd.tui.display import (
@@ -75,7 +83,9 @@ def _store_result(
     plugin_manager: PluginManager,
     *,
     source: GerritInstance | None,
+    emit_approval_change: bool = False,
 ) -> None:
+    approval_change: tuple[str, ApprovalSnapshot] | None = None
     with plugin_manager.ctx.changes.background_update(ch) as accepted:
         if not accepted:
             return
@@ -96,6 +106,11 @@ def _store_result(
         if stopped_waiting:
             ch.waiting = False
 
+        if emit_approval_change and source is not None and ch.is_running() and ch.current_revision:
+            snapshot = approval_snapshot(approvals)
+            if snapshot != approval_snapshot(old_approvals):
+                approval_change = ch.current_revision, snapshot
+
         cache.cache(ch)
 
     # Plugins may perform I/O; do not keep a paint waiting for them.
@@ -108,6 +123,9 @@ def _store_result(
 
     if submitted != was_submitted:
         plugin_manager.emit("status_changed", ch.instance, ch.id, ("submitted", submitted))
+
+    if approval_change is not None:
+        plugin_manager.emit("approvals_changed", ch.instance, ch, source, *approval_change)
 
 
 class App:
@@ -227,7 +245,7 @@ class App:
                 instance, group, results = future.result()
                 for ch in group:
                     data = results.get(str(ch.number), {"error": "Change not found"})
-                    _store_result(ch, data, self.cache, self.plugin_manager, source=instance)
+                    _store_result(ch, data, self.cache, self.plugin_manager, source=instance, emit_approval_change=True)
 
     def query_active_changes(self) -> None:
         self._do_query(self.changes.get_running())
