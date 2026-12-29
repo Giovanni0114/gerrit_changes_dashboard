@@ -225,8 +225,23 @@ class GerritCommunication:
         self, instance: GerritInstance, number: int, *, include_comments: bool = False
     ) -> JsonRecord | None:
         flags = ("--comments", "--patch-sets") if include_comments else ()
+        return self._lookup_change_by_number(instance, number, *flags, f"change:{number}")
+
+    def lookup_submittable_revision(self, instance: GerritInstance, number: int) -> str | None:
+        query = _quote_gerrit_argument(f"change:{number} is:submittable")
+        record = self._lookup_change_by_number(instance, number, "--", query)
+        if record is None:
+            return None
+
+        patchset = record.get("currentPatchSet")
+        revision = patchset.get("revision") if isinstance(patchset, dict) else None
+        if not isinstance(revision, str) or not revision.strip():
+            raise GerritQueryError(f"Gerrit did not return the current revision for change {number}")
+        return revision
+
+    def _lookup_change_by_number(self, instance: GerritInstance, number: int, *query_args: str) -> JsonRecord | None:
         try:
-            records = self._query(instance, *flags, f"change:{number}", include_stats=True)
+            records = self._query(instance, *query_args, include_stats=True)
         except OSError as ex:
             raise GerritQueryError(str(ex)) from ex
 
