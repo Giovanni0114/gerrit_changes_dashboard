@@ -496,7 +496,11 @@ class App:
             ci_counts = self._ci_counts
             config = self.config
 
-        ci_instances = {instance.name: instance for instance in config.instances if instance.ci_mongodb_uri}
+        ci_instances = (
+            {}
+            if config.columns.hide_ci
+            else {instance.name: instance for instance in config.instances if instance.ci_mongodb_uri}
+        )
         selected_rows = self.input.selected_rows()
         selected_changes = self.input.selected_change_ids()
         cursor_row = self.input.cursor
@@ -523,6 +527,7 @@ class App:
                     cursor_row=cursor_row,
                     selected_changes=selected_changes,
                     ci_counts=section_counts,
+                    show_age=not config.columns.hide_age,
                 )
             )
             rows.extend(changes)
@@ -551,6 +556,9 @@ class App:
                 projects = self.changes.get_all_per_project()
                 ordered_projects = sorted(projects, key=lambda project: project or "")
                 return [(project, projects[project]) for project in ordered_projects if projects[project]]
+            case Layout.AGE:
+                ordered = sorted(changes, key=lambda ch: (ch.updated_at is None, -(ch.updated_at or 0)))
+                return [("by age", ordered)]
         return []
 
     def build(self, prompt_msg: str | None = None) -> Group:
@@ -891,12 +899,15 @@ class App:
                 self.key_queue.put(k)
 
     def _refresh_ci_counts(self) -> None:
-        instances = [instance for instance in self.config.instances if instance.ci_mongodb_uri]
-        if not instances:
-            with self._refresh_lock:
-                self._ci_counts = {}
-            return
         with self._refresh_lock:
+            config = self.config
+            if config.columns.hide_ci:
+                self._ci_counts = {}
+                return
+            instances = [instance for instance in config.instances if instance.ci_mongodb_uri]
+            if not instances:
+                self._ci_counts = {}
+                return
             patchsets: dict[str, dict[int, int]] = {instance.name: {} for instance in instances}
             for ch in self.changes.get_all():
                 if ch.instance not in patchsets or ch.error or ch.disabled or ch.deleted:
@@ -911,7 +922,7 @@ class App:
                 counts[instance, number, current[number]] = count
 
         with self._refresh_lock:
-            self._ci_counts = counts
+            self._ci_counts = {} if self.config.columns.hide_ci else counts
 
     def _bg_refresh(self, *, refresh_gerrit: bool = True, include_disabled: bool = False) -> None:
         """Refresh Gerrit and CI in the background, then signal completion."""
@@ -976,6 +987,8 @@ class App:
                 )
                 self._sync_cache_with_changes(previous_changes, remapped)
                 self.config = config
+                if config.columns.hide_ci:
+                    self._ci_counts = {}
 
             self.status_msg = "[green]Config reloaded[/green]"
             _log.info(

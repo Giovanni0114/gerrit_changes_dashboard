@@ -85,6 +85,23 @@ CI data is unavailable. If no instance has a URI, the dashboard hides the column
 queries MongoDB directly. Board JSON exposes `ci_passed_jobs`,
 `ci_running_jobs`, and `ci_failed_jobs` as full counts, or `null` when unavailable.
 
+### Column visibility and age layout
+
+Add an optional `[columns]` section to `config.toml` to hide optional columns in the TUI:
+
+```toml
+[columns]
+hide_ci = false
+hide_age = false
+```
+
+Both keys default to `false`:
+
+- `hide_ci = true` hides the `CI` column in the TUI and skips TUI MongoDB CI queries. `gcd board --reload` still queries MongoDB when an instance sets `ci_mongodb_uri`.
+- `hide_age = true` hides the `Age` column in the TUI.
+
+When `hide_age = false`, the `by_age` layout is available in `default_layout` and in the `Tab` layout cycle. It lists tracked changes from youngest to oldest, with unknown ages last. When `hide_age = true`, `Tab` skips `by_age`, and `default_layout = "by_age"` falls back to `default`.
+
 ### File locations
 
 Files follow the XDG base directory spec (`$XDG_*_HOME` is honoured):

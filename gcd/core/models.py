@@ -26,6 +26,12 @@ class ApprovalEntry:
 
 
 @dataclass(frozen=True)
+class ColumnsConfig:
+    hide_ci: bool = False
+    hide_age: bool = False
+
+
+@dataclass(frozen=True)
 class GerritHttpConfig:
     url: str
     username: str | None = None
