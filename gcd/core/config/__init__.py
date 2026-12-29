@@ -6,7 +6,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from gcd.core import paths
 from gcd.core.logs import app_logger
-from gcd.core.models import GerritHttpConfig, GerritInstance
+from gcd.core.models import ColumnsConfig, GerritHttpConfig, GerritInstance
 
 from .field import Field
 from .parsers import (
@@ -43,6 +43,7 @@ class Layout(Enum):
     INSTANCES = "per_instance"
     TAGS = "per_tags"
     PROJECTS = "per_projects"
+    AGE = "by_age"
 
 
 _FIELDS: list[Field] = [
@@ -81,6 +82,24 @@ _FIELDS: list[Field] = [
 ]
 
 _logger = app_logger()
+
+
+def _parse_columns_config(data: dict) -> ColumnsConfig:
+    raw = data.get("columns")
+    if raw is None:
+        return ColumnsConfig()
+    if not isinstance(raw, dict):
+        raise ValueError("Invalid [columns] section: expected a table")
+
+    hide_ci = raw.get("hide_ci", False)
+    if not isinstance(hide_ci, bool):
+        raise ValueError("Invalid value for 'hide_ci' in [columns]: expected a boolean")
+
+    hide_age = raw.get("hide_age", False)
+    if not isinstance(hide_age, bool):
+        raise ValueError("Invalid value for 'hide_age' in [columns]: expected a boolean")
+
+    return ColumnsConfig(hide_ci=hide_ci, hide_age=hide_age)
 
 
 def _parse_http_config(instance_name: str, data: dict) -> GerritHttpConfig | None:
@@ -161,6 +180,7 @@ class AppConfig:
     show_header: bool | None
     show_ssh_counter: bool
     layout: Layout = Layout.DEFAULT
+    columns: ColumnsConfig
     instances: list[GerritInstance]
     _editor: str | None = None
     plugin_configs: dict[str, dict]
@@ -193,6 +213,10 @@ class AppConfig:
         base_dir = self.path.parent
         for field in _FIELDS:
             setattr(self, field.attr, field.read(config_data, base_dir))
+
+        self.columns = _parse_columns_config(data)
+        if self.columns.hide_age and self.layout == Layout.AGE:
+            self.layout = Layout.DEFAULT
 
         self.instances = []
         self.plugin_configs = {}
@@ -282,9 +306,16 @@ class AppConfig:
     def ui_refresh_interval_sec(self) -> float:
         return 1 / self.ui_refresh_rate
 
+    def available_layouts(self) -> list[Layout]:
+        return [layout for layout in Layout if not (self.columns.hide_age and layout == Layout.AGE)]
+
     def next_layout(self) -> Layout:
-        layouts = list(Layout)
-        current_index = layouts.index(self.layout)
+        layouts = self.available_layouts()
+        try:
+            current_index = layouts.index(self.layout)
+        except ValueError:
+            self.layout = layouts[0]
+            return self.layout
         self.layout = layouts[(current_index + 1) % len(layouts)]
         return self.layout
 
@@ -321,6 +352,10 @@ def generate_example_config(path: Path) -> None:
         lines.append(line)
 
     lines += [
+        "",
+        "# [columns]",
+        "# hide_ci = false",
+        "# hide_age = false",
         "",
         "# [instance.test]",
         '# host = "localhost"',

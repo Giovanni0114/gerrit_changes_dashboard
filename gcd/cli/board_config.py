@@ -1,4 +1,5 @@
 import json
+from dataclasses import asdict
 from enum import Enum
 from urllib.parse import urlsplit
 
@@ -74,6 +75,7 @@ def _render_settings(console: Console, title: str, settings: dict[str, object]) 
 def show(config: AppConfig, console: Console, json_output: bool) -> None:
     origin = {"config_path": str(config.path.absolute()), "default_instance": config.default_instance.name}
     settings = {key: _safe_value(value) for key, value in config.effective_settings().items()}
+    columns = asdict(config.columns)
     instances = [_instance_settings(instance) for instance in config.instances]
     plugins = {
         instance.name: {
@@ -86,10 +88,16 @@ def show(config: AppConfig, console: Console, json_output: bool) -> None:
         for instance in config.instances
     }
     if json_output:
-        print(json.dumps({**origin, "config": settings, "instances": instances, "plugins": plugins}, default=str))
+        print(
+            json.dumps(
+                {**origin, "config": settings, "columns": columns, "instances": instances, "plugins": plugins},
+                default=str,
+            )
+        )
         return
 
     _render_settings(console, "Board configuration", {**origin, **settings})
+    _render_settings(console, "Columns", columns)
     for instance in instances:
         _render_settings(console, f"Instance: {instance['name']}", instance)
     for instance_name, configured_plugins in plugins.items():

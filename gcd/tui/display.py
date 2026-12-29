@@ -157,6 +157,7 @@ def build_table(
     *,
     selected_changes: frozenset[ChangeIdentifier] = frozenset(),
     ci_counts: dict[ChangeIdentifier, CiJobCounts] | None = None,
+    show_age: bool = True,
     now: float | None = None,
 ) -> Table:
     table = Table(
@@ -172,7 +173,8 @@ def build_table(
     table.add_column("idx", style="dim", no_wrap=True, width=3)
 
     table.add_column("Number", style="magenta", no_wrap=True, width=10)
-    table.add_column("Age", style="dim", justify="right", no_wrap=True, width=4)
+    if show_age:
+        table.add_column("Age", style="dim", justify="right", no_wrap=True, width=4)
     table.add_column("Project", no_wrap=True, width=20)
     table.add_column("Subject", max_width=50, no_wrap=True, width=50)
     table.add_column("Comments", no_wrap=False, ratio=40)
@@ -266,12 +268,11 @@ def build_table(
             number_cell.append(f"/{ch.current_patchset_number}", style=f"dim {styles['number']}")
 
         idx_text = f"*{idx}" if idx == cursor_row else str(idx)
-        elements = [Text(idx_text, style=styles["idx"])]
-
+        elements = [Text(idx_text, style=styles["idx"]), number_cell]
+        if show_age:
+            elements.append(Text(age_text, style=styles["age"]))
         elements.extend(
             [
-                number_cell,
-                Text(age_text, style=styles["age"]),
                 Text(project_text, style=styles["project"]),
                 Text(subject_text, style=styles["subject"]),
                 linkify_text(comments_text, style=styles["comments"]),
