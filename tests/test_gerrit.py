@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from gcd.core.gerrit import GerritCommunication, apply_gerrit_change
+from gcd.core.gerrit import GerritCommunication, GerritQueryError, apply_gerrit_change
 from gcd.core.models import GerritInstance, TrackedChange
 from gcd.core.ssh import SshResult
 
@@ -195,6 +195,53 @@ def test_query_changes_propagates_chunk_errors(ssh_result, expected_error):
         "1": {"error": expected_error},
         "2": {"error": expected_error},
     }
+
+
+def test_submittable_query_checks_the_requested_change_and_returns_its_revision() -> None:
+    comm = GerritCommunication()
+    instance = GerritInstance("prod", "gerrit.example.com", 29418, "tester@example.com")
+    payload = '{"number":42,"currentPatchSet":{"revision":"abc"}}\n{"type":"stats","rowCount":1}'
+    execute = MagicMock(return_value=SshResult(True, duration=0.1, data=payload))
+    comm.ssh_communication.execute_ssh_request = execute
+
+    assert comm.lookup_submittable_revision(instance, 42) == "abc"
+    command = execute.call_args.args[0]
+    assert command[4] == "gerrit.example.com"
+    assert "--current-patch-set" in command
+    assert shlex.split(command[-1]) == ["change:42 is:submittable"]
+
+
+def test_submittable_query_returns_none_for_an_empty_result() -> None:
+    comm = GerritCommunication()
+    instance = GerritInstance("prod", "gerrit.example.com", 29418, "tester@example.com")
+    comm.ssh_communication.execute_ssh_request = MagicMock(
+        return_value=SshResult(True, duration=0.1, data='{"type":"stats","rowCount":0}')
+    )
+
+    assert comm.lookup_submittable_revision(instance, 42) is None
+
+
+@pytest.mark.parametrize(
+    ("response", "error"),
+    [
+        ('{"number":43}\n{"type":"stats","rowCount":1}', "change number"),
+        ('{"number":42}\n{"type":"stats","rowCount":1}', "current revision"),
+        ('{"number":42,"currentPatchSet":{}}\n{"type":"stats","rowCount":1}', "current revision"),
+        ('{"type":"stats","rowCount":1}', "incomplete"),
+        ('{"type":"error","message":"invalid query"}', "invalid query"),
+        ("not JSON", "Expecting value"),
+        (None, "connection failed"),
+    ],
+)
+def test_submittable_query_reports_failure(response: str | None, error: str) -> None:
+    comm = GerritCommunication()
+    instance = GerritInstance("prod", "gerrit.example.com", 29418, "tester@example.com")
+    comm.ssh_communication.execute_ssh_request = MagicMock(
+        return_value=SshResult(response is not None, duration=0.1, data=response, msg="connection failed")
+    )
+
+    with pytest.raises(GerritQueryError, match=error):
+        comm.lookup_submittable_revision(instance, 42)
 
 
 def test_apply_gerrit_change_marks_merged_status_as_submitted_without_subm_approval():
